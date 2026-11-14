@@ -1,0 +1,8 @@
+# secrets and machine-specific settings (copy .env.example to .env)
+.env
+
+# generated per-story output: plans, images, clips, films, logs
+stories/
+
+__pycache__/
+*.pyc

@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Turn a story into stories/<slug>/movie.json with the LOCAL LLM (settings in .env).
+
+Usage:
+    python3 write_plan.py path/to/story.txt [--title "Silver Watch"]
+    python3 write_plan.py stories/<slug>            # folder that already holds story.txt
+                          [--aspect-ratio 16:9] [--language Tamil] [--force]
+                          [--direction "use only close-up and 3/4 shots"]
+
+Given a text file, it creates stories/<slug>/ and copies the story there as
+story.txt. Put your own face images, an opening frame or voice audio in
+stories/<slug>/refs/ first if you have any; everything else is generated.
+
+--direction gives the planner your directing notes (framing, camera, mood,
+pacing). They are saved as stories/<slug>/direction.txt and reused whenever the
+plan for that story is written again.
+
+The plan is written in small parts, so a long story never has to fit in one
+model response:
+
+    stories/<slug>/plan/bible.json        master style, characters, plates   (1 call)
+    stories/<slug>/plan/clips_pNNN.json   the clip(s) of story paragraph NNN (1 call each)
+    stories/<slug>/movie.json             the parts combined
+
+Each part is validated as soon as it is written (check_plan.py) and problems
+are sent back to the model, up to PLAN_ATTEMPTS times per part. A run that
+stops half-way resumes from the parts already on disk. If the model spends its
+whole token budget thinking, that part is retried at the next lower effort.
+
+The model is LOCAL_LLM_* in .env (LOCAL_LLM_EFFORT is its reasoning effort).
+The planning rules are the creative sections of
+movie-maker-preset/cordis.patch.yml, so the preset stays the single source of
+truth for the prompt format.
+
+This script prints paths, counts and status only — never story or plan text —
+so its output is safe to show to the cloud operator (agent.py).
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import math
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import config
+import llm
+from check_plan import FPS, MAX_FRAMES, MIN_FRAMES, anchor_path, check, check_bible
+
+HERE = Path(__file__).resolve().parent
+PRESET = HERE / "movie-maker-preset" / "cordis.patch.yml"
+ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"]
+EFFORTS = ["xhigh", "high", "medium", "low"]  # step down this list when thinking eats the budget
+# Sections of the preset prompt that define WHAT a plan contains. The rest of
+# the preset (workflow, render pipeline, self-check) is about running tools.
+BIBLE_SECTIONS = ["ABSOLUTE RULES", "CHARACTER MASTER BLOCK", "PLATES"]
+CLIP_SECTIONS = ["ABSOLUTE RULES", "DURATION", "CONTINUITY MECHANICS", "REFERENCE MAPPING",
+                 "MULTIPLE CHARACTERS", "CHARACTER MASTER BLOCK", "PLATES",
+                 "REF2VA PROMPT FORMAT", "JSON OUTPUT CONTRACT"]
+
+ROLE = """\
+You are FILM-SMITH. You turn the user's story into a shot-by-shot production plan for \
+MiniMax-H3 video generation in ComfyUI using the ref2va (full-reference) workflow, following \
+MiniMax's official ref2va prompt format (six sections) exactly.
+
+You run non-interactively: you cannot ask questions, run commands or write files. Wherever \
+the rules below say to ask the user or to run a command, use the SETTINGS in the user message \
+instead. The plan is written in parts, one part per reply.
+"""
+
+BIBLE_TASK = """\
+THIS PART is the film bible: everything that stays the same for the whole film. Read the \
+whole story, then reply with ONE JSON object and nothing else (no commentary, no markdown fences):
+
+{
+  "dialogue_language": str,   // the language the story's dialogue is spoken in
+  "master": {"style_prompt": str, "soundscape_default": str, "music": str, "negative_prompt": str},
+  "characters": [ /* one character master block per character, exactly as defined below */ ],
+  "plates": [ /* one entry per image the pipeline must generate, as defined below; [] if none */ ]
+}
+
+master.style_prompt is the visual style sentence that opens every clip's detailed_description; \
+soundscape_default is the fallback ambience; music is the score direction or "N/A"; \
+negative_prompt may be "". Do not write any clips in this part.
+"""
+
+CLIP_TASK = """\
+THIS PART is the clip(s) for ONE story paragraph. The film bible (master, characters, plates) \
+is already fixed and is given in the user message. Reply with ONE JSON object and nothing else \
+(no commentary, no markdown fences):
+
+{"clips": [ /* clip object(s) */ ]}
+
+Each clip object has exactly the fields of a clips[] entry in the JSON OUTPUT CONTRACT below. \
+A paragraph is normally ONE clip; write more only when DURATION requires a split. Use the \
+characters, labels, speaker IDs, reference image paths and plates from the bible exactly as \
+given — never invent, rename or renumber them. The pipeline numbers the clips and the \
+<Picture> labels from list order, so your <Picture N> citations must match the order of \
+inputs.reference_images.
+"""
+
+
+def log(msg: str) -> None:
+    print(f"[plan] {msg}", flush=True)
+
+
+def die(msg: str) -> None:
+    print(f"[plan][error] {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Story folder
+# ---------------------------------------------------------------------------
+def slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "story"
+
+
+def story_folder(arg: Path, title: str | None) -> Path:
+    """A story folder as given, or a new stories/<slug>/ made from a story text file."""
+    if arg.is_dir():
+        if not (arg / "story.txt").is_file():
+            die(f"{arg} has no story.txt")
+        return arg.resolve()
+    if not arg.is_file():
+        die(f"story not found: {arg}")
+    folder = config.stories_dir() / slugify(title or arg.stem)
+    target = folder / "story.txt"
+    if target.is_file() and target.read_bytes() != arg.read_bytes():
+        die(f"{folder} already holds a different story; pass another --title")
+    (folder / "refs").mkdir(parents=True, exist_ok=True)
+    if not target.is_file():
+        shutil.copyfile(arg, target)
+    return folder
+
+
+def paragraphs(story: str) -> list[str]:
+    return [p.strip() for p in re.split(r"\n\s*\n", story) if p.strip()]
+
+
+def supplied_files(folder: Path) -> list[str]:
+    refs = folder / "refs"
+    return sorted(f"refs/{p.name}" for p in refs.iterdir() if p.is_file()) if refs.is_dir() else []
+
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+def planner_rules(names: list[str]) -> str:
+    """The named sections of the preset's persona prompt, in their original order."""
+    lines = PRESET.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.strip().startswith("prefix: |")), None)
+    if start is None:
+        die(f"cannot find the persona prompt in {PRESET}")
+    indent = len(lines[start]) - len(lines[start].lstrip()) + 2
+    block = []
+    for ln in lines[start + 1:]:
+        if ln.strip() and len(ln) - len(ln.lstrip()) < indent:
+            break
+        block.append(ln[indent:])
+    sections, keep = [], False
+    for ln in block:
+        if ln.startswith("# "):
+            keep = any(ln[2:].startswith(name) for name in names)
+        if keep:
+            sections.append(ln)
+    missing = [n for n in names if not any(ln.startswith(f"# {n}") for ln in sections)]
+    if missing:
+        die(f"{PRESET} is missing prompt section(s): {missing}")
+    return "\n".join(sections).strip()
+
+
+def settings_block(title: str, aspect: str, language: str | None, supplied: list[str],
+                   direction: str) -> str:
+    lines = [
+        "SETTINGS",
+        f"- title: {title}",
+        f"- aspect_ratio: {aspect}",
+        f"- dialogue_language: {language or 'the language the dialogue is written in'}",
+        "- music / sound: no preference; choose what suits the story",
+        "- files the user supplied (use these exact paths; do not add plates for them): "
+        + (", ".join(supplied) if supplied else "none — every image must be a plates[] entry"),
+    ]
+    if direction:
+        lines += ["", "DIRECTOR'S NOTES",
+                  "Apply these to EVERY clip. They decide how the story is filmed (framing, shot "
+                  "sizes, camera, lighting, mood, pacing) and override your own defaults for those; "
+                  "they never change what happens in the story and never override the ABSOLUTE RULES.",
+                  direction]
+    return "\n".join(lines)
+
+
+def story_block(paras: list[str]) -> str:
+    return ("STORY ([Paragraph N] markers are not part of the text)\n"
+            + "\n\n".join(f"[Paragraph {i}]\n{p}" for i, p in enumerate(paras, 1)))
+
+
+def clip_request(settings: str, bible: dict, paras: list[str], number: int,
+                 next_index: int, previous: dict | None) -> str:
+    film = {k: bible[k] for k in ("dialogue_language", "master", "characters", "plates")}
+    n_chars = len(bible["characters"])
+    env = [p["path"] for p in bible["plates"] if p["kind"] == "environment"]
+    env_lines = [f"- <Subject {n_chars + i}> is the location shown in {path}"
+                 for i, path in enumerate(env, 1)]
+    if next_index == 1:
+        anchor = ("It is the first clip of the film: unless the user supplied an opening frame, it "
+                  'has no first-frame anchor, inputs.first_frame is null and its task_type is '
+                  '"reference generation".')
+    else:
+        path = anchor_path(next_index - 1)
+        anchor = (f"Its first-frame anchor is {path}: list it LAST in inputs.reference_images with "
+                  f'role "first_frame" and "defines": null, set inputs.first_frame to that path, and '
+                  "open [Shot 1] from the exact end state of the PREVIOUS CLIP.")
+    return "\n\n".join([
+        settings,
+        "FILM BIBLE (fixed)\n" + json.dumps(film, indent=1, ensure_ascii=False),
+        "ENVIRONMENT SUBJECTS (film-wide numbering)\n" + ("\n".join(env_lines) if env_lines else "none"),
+        story_block(paras),
+        "PREVIOUS CLIP (plays immediately before your first clip)\n"
+        + (json.dumps(previous, indent=1, ensure_ascii=False) if previous
+           else "none — you are writing the opening of the film"),
+        f"TASK\nWrite the clip(s) for [Paragraph {number}] only. Your first clip is clip "
+        f"{next_index} (clip_id clip_{next_index:03d}); any further clips of this paragraph follow "
+        f"consecutively, each anchored on the last frame of the one before it. {anchor}",
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Local LLM
+# ---------------------------------------------------------------------------
+def render_running() -> bool:
+    """True while a render_batch.sh batch holds the GPU (it flocks its own script file)."""
+    with open(HERE / "render_batch.sh") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+        return False
+
+
+def ensure_local_llm() -> None:
+    base, key = config.get("LOCAL_LLM_BASE_URL"), config.get("LOCAL_LLM_API_KEY")
+    if llm.reachable(base, key):
+        return
+    unit = config.get("LOCAL_LLM_SERVICE")
+    if not unit:
+        die(f"local LLM not reachable at {base} (LOCAL_LLM_SERVICE is empty, so it is not started)")
+    if render_running():
+        die("a render batch is running and owns the GPU; write the plan after it finishes")
+    log(f"local LLM is down; starting {unit}")
+    subprocess.run(["systemctl", "start", unit], check=False)
+    deadline = time.time() + config.get_int("LOCAL_LLM_START_TIMEOUT")
+    while time.time() < deadline:
+        if llm.reachable(base, key):
+            log("local LLM is up")
+            return
+        time.sleep(3)
+    die(f"local LLM did not answer at {base} after starting {unit}")
+
+
+class Planner:
+    """Writes one part at a time: ask the model, validate, send problems back."""
+
+    def __init__(self, parts: Path) -> None:
+        self.parts = parts  # rejected replies are kept here for inspection (never printed)
+        self.effort = config.get("LOCAL_LLM_EFFORT")
+        self.attempts = config.get_int("PLAN_ATTEMPTS")
+        # Output cap. At or above the server's context window it is left out of the
+        # request, and the server then allows everything the prompt leaves free.
+        self.max_tokens = config.get_int("LOCAL_LLM_MAX_TOKENS")
+        window = llm.context_window(config.get("LOCAL_LLM_BASE_URL"), config.get("LOCAL_LLM_API_KEY"))
+        if window and self.max_tokens >= window:
+            self.max_tokens = 0
+        budget = config.get_int("LOCAL_LLM_THINKING_BUDGET")
+        self.extra = {"reasoning_budget_tokens": budget} if budget > 0 else {}
+
+    def ask(self, messages: list, what: str) -> str:
+        while True:
+            choice = llm.chat(
+                config.get("LOCAL_LLM_BASE_URL"), config.get("LOCAL_LLM_API_KEY"),
+                config.get("LOCAL_LLM_MODEL"), messages, effort=self.effort,
+                max_tokens=self.max_tokens, extra=self.extra,
+                timeout=config.get_int("LOCAL_LLM_TIMEOUT"))
+            if choice.get("finish_reason") != "length":
+                return llm.text_of(choice["message"])
+            lower = EFFORTS[EFFORTS.index(self.effort) + 1:] if self.effort in EFFORTS else []
+            if not lower:
+                raise RuntimeError(f"{what}: the model ran out of output tokens even at effort "
+                                   f"{self.effort or 'default'} (see LOCAL_LLM_MAX_TOKENS and "
+                                   "LOCAL_LLM_THINKING_BUDGET in .env)")
+            log(f"{what}: the model used its whole token budget at effort {self.effort}; "
+                f"continuing at effort {lower[0]}")
+            self.effort = lower[0]  # stays lowered for the rest of the plan
+
+    def write(self, what: str, system: str, request: str, accept) -> dict:
+        """accept(reply JSON) -> (result, problems). Returns the first result with no problems."""
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": request}]
+        for attempt in range(1, self.attempts + 1):
+            started = time.time()
+            try:
+                reply = self.ask(messages, what)
+            except RuntimeError as exc:
+                die(str(exc))
+            try:
+                result, problems = accept(parse_json(reply))
+            except ValueError as exc:
+                result, problems = None, [f"your reply was not usable JSON ({str(exc)[:120]})"]
+            if not problems:
+                log(f"{what}: ok ({time.time() - started:.0f}s, effort {self.effort or 'default'})")
+                return result
+            last = attempt == self.attempts
+            rejected = self.parts / f"rejected_{re.sub(r'[^a-z0-9]+', '_', what.lower())}.txt"
+            rejected.parent.mkdir(parents=True, exist_ok=True)
+            rejected.write_text(reply, encoding="utf-8")
+            log(f"{what}: {len(problems)} problem(s)" + ("" if last else "; asking the model to fix them")
+                + f" (reply kept in {rejected})")
+            for p in problems:
+                log(f"  - {p}")
+            # Keep only the latest reply in the conversation: the model's budget is limited.
+            messages = messages[:2] + [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": "That reply has these problems:\n- " + "\n- ".join(problems)
+                 + "\n\nReply with the complete corrected JSON object and nothing else."}]
+        die(f"{what} still has problems after {self.attempts} attempt(s)")
+
+
+def parse_json(text: str) -> dict:
+    """The largest JSON object in the reply (models sometimes wrap it in prose, fences or drafts)."""
+    decoder, best, at = json.JSONDecoder(), None, text.find("{")
+    while at >= 0:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except ValueError:
+            end = at + 1
+        else:
+            if isinstance(value, dict) and (best is None or end - at > best[1]):
+                best = (value, end - at)
+        at = text.find("{", end)
+    if best is None:
+        raise ValueError("the reply contains no complete JSON object")
+    return best[0]
+
+
+# ---------------------------------------------------------------------------
+# Parts -> plan
+# ---------------------------------------------------------------------------
+def normalize_clips(clips: list, first_index: int, number: int, text: str) -> None:
+    """Fill in the mechanical fields the pipeline owns, so the model is only judged on content."""
+    for pos, clip in enumerate(clips, first_index):
+        clip["index"], clip["clip_id"], clip["paragraph"] = pos, f"clip_{pos:03d}", number
+        if len(clips) == 1:
+            clip["paragraph_text"] = text                      # verbatim, straight from the story
+        frames = max(int(clip.get("duration_frames") or 0),
+                     round(float(clip.get("duration_seconds") or 0) * FPS))
+        frames = 17 * math.ceil((frames - 5) / 17) + 5          # snap up to the 17n+5 grid
+        frames = min(MAX_FRAMES, max(MIN_FRAMES, frames))
+        clip["duration_frames"], clip["duration_seconds"] = frames, round(frames / FPS, 2)
+        clip.setdefault("notes", "")
+        inputs = clip["inputs"]
+        inputs.setdefault("reference_audio", [])
+        for k, ref in enumerate(inputs["reference_images"], 1):
+            ref["label"] = f"Picture {k}"                      # list order IS the numbering
+        anchors = [r["path"] for r in inputs["reference_images"] if r.get("role") == "first_frame"]
+        inputs["first_frame"] = anchor_path(pos - 1) if pos > 1 else (anchors[0] if anchors else None)
+
+
+def assemble(bible: dict, clips: list, title: str, aspect: str) -> dict:
+    return {
+        "project": {"title": title, "aspect_ratio": aspect,
+                    "resolution_mp": config.get_float("VIDEO_RESOLUTION_MP"), "fps": FPS,
+                    "frame_grid": "17n+5", "dialogue_language": bible["dialogue_language"],
+                    "seed": bible["seed"]},
+        "master": bible["master"], "characters": bible["characters"],
+        "plates": bible["plates"], "clips": clips,
+    }
+
+
+def read_part(path: Path, fingerprint: str) -> dict | None:
+    """A part written earlier for this exact story + settings, or None."""
+    try:
+        part = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return part if isinstance(part, dict) and part.get("fingerprint") == fingerprint else None
+
+
+def write_part(path: Path, part: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(part, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("story", type=Path, help="a story text file, or a story folder holding story.txt")
+    ap.add_argument("--title", help="film title (default: the file or folder name)")
+    ap.add_argument("--aspect-ratio", choices=ASPECT_RATIOS, default=config.get("DEFAULT_ASPECT_RATIO"))
+    ap.add_argument("--language", help="dialogue language (default: as written in the story)")
+    ap.add_argument("--direction", help="directing notes for the planner, e.g. 'use only close-up and 3/4 shots'")
+    ap.add_argument("--force", action="store_true",
+                    help="write a new plan from scratch, replacing movie.json and the saved parts")
+    args = ap.parse_args()
+
+    folder = story_folder(args.story, args.title)
+    plan_file, parts = folder / "movie.json", folder / "plan"
+    if plan_file.is_file() and not args.force:
+        die(f"{plan_file} already exists; pass --force to write a new plan")
+    story = (folder / "story.txt").read_text(encoding="utf-8")
+    paras = paragraphs(story)
+    if not paras:
+        die(f"{folder / 'story.txt'} is empty")
+    title = args.title or folder.name.replace("-", " ").title()
+    notes_file = folder / "direction.txt"
+    if args.direction:
+        notes_file.write_text(args.direction.strip() + "\n", encoding="utf-8")
+    direction = notes_file.read_text(encoding="utf-8").strip() if notes_file.is_file() else ""
+    supplied = supplied_files(folder)
+    settings = settings_block(title, args.aspect_ratio, args.language, supplied, direction)
+    # Parts are only reused for exactly this story and these settings.
+    fingerprint = hashlib.sha256("\x00".join([story, settings]).encode()).hexdigest()[:16]
+    log(f"story folder: {folder} ({len(paras)} paragraphs, "
+        f"{'with' if direction else 'no'} directing notes)")
+
+    ensure_local_llm()
+    planner = Planner(parts)
+    log(f"model {config.get('LOCAL_LLM_MODEL')}, effort {planner.effort or 'default'}, "
+        f"output cap {planner.max_tokens or 'rest of the context window'}, "
+        f"thinking budget {planner.extra.get('reasoning_budget_tokens', 'none')}")
+
+    # --- part 1: the film bible -------------------------------------------------
+    bible = None if args.force else read_part(parts / "bible.json", fingerprint)
+    resuming = bible is not None
+    if resuming:
+        log("bible: already written, reusing")
+    else:
+        def accept_bible(data: dict):
+            data.setdefault("plates", [])
+            if args.language:
+                data["dialogue_language"] = args.language
+            if not isinstance(data.get("dialogue_language"), str) or not data["dialogue_language"]:
+                return None, ["dialogue_language must be a non-empty string"]
+            return data, check_bible(data, folder)
+
+        bible = planner.write("bible", ROLE + "\n" + BIBLE_TASK + "\n" + planner_rules(BIBLE_SECTIONS),
+                              settings + "\n\n" + story_block(paras), accept_bible)
+        bible = {"fingerprint": fingerprint, "seed": secrets.randbelow(2 ** 63),
+                 **{k: bible[k] for k in ("dialogue_language", "master", "characters", "plates")}}
+        write_part(parts / "bible.json", bible)
+
+    # --- part 2..N: the clips of each paragraph ---------------------------------
+    clip_system = ROLE + "\n" + CLIP_TASK + "\n" + planner_rules(CLIP_SECTIONS)
+    clips: list = []
+    for number, text in enumerate(paras, 1):
+        what = f"paragraph {number}/{len(paras)}"
+        part_file = parts / f"clips_p{number:03d}.json"
+        saved = read_part(part_file, fingerprint) if resuming else None
+        if saved:
+            clips += saved["clips"]
+            log(f"{what}: already written, reusing")
+            continue
+        resuming = False  # everything after a freshly written part must follow from it
+
+        def accept_clips(data: dict, number=number, text=text):
+            new = data.get("clips")
+            if not isinstance(new, list) or not new or not all(isinstance(c, dict) for c in new):
+                return None, ['reply must be {"clips": [ ... ]} with at least one clip object']
+            try:
+                normalize_clips(new, len(clips) + 1, number, text)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                pass  # structurally broken: check() reports what is missing
+            return new, check(assemble(bible, clips + new, title, args.aspect_ratio), folder)
+
+        new = planner.write(what, clip_system,
+                            clip_request(settings, bible, paras, number, len(clips) + 1,
+                                         clips[-1] if clips else None), accept_clips)
+        write_part(part_file, {"fingerprint": fingerprint, "clips": new})
+        clips += new
+
+    # --- combine ----------------------------------------------------------------
+    plan = assemble(bible, clips, title, args.aspect_ratio)
+    problems = check(plan, folder)
+    if problems:
+        die("the combined plan has problems:\n  - " + "\n  - ".join(problems))
+    plan_file.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    frames = sum(c["duration_frames"] for c in clips)
+    log(f"OK: {len(clips)} clips from {len(paras)} paragraphs, {frames / FPS:.1f}s, "
+        f"{len(plan['characters'])} character(s), {len(plan['plates'])} image(s) to generate")
+    log(f"plan: {plan_file}  (parts: {parts})")
+
+
+if __name__ == "__main__":
+    main()
