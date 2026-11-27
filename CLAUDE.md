@@ -9,6 +9,9 @@ These are the user's standing requirements for every new story. They were learne
 - Mission, in the user's words: "I truly believe that storytelling has the power to brighten anyone's day,
   especially for our young dreamers."
 - **Every story should be fun and carry a moral** a child can say in one short line.
+- Exception (user's request, 2026-11-20): a **fun-only series** with no moral, watched just for laughs. All the
+  other story rules apply; do not use Kola Puli or any earlier film as a style reference. Those films come
+  from `stories/_jobs/batch-20261120-fun/`.
 - Tagline used in the intro film: "சிரிக்க ஒரு கதை, கத்துக்க ஒரு நீதி!"
 - Host character: **Kadhai Anna** (கதை அண்ணா), a young Pixar-style version of the user in a maroon round-neck
   t-shirt and jeans, who arrives on the "story cart" (a yellow bicycle with a painted peep-box). His face
@@ -46,10 +49,27 @@ These are the user's standing requirements for every new story. They were learne
   idea with its own rule and stakes, preferably rooted in Tamil life (kolam, festivals, food, village streets).
 - **Fast paced.** Two or three quick cuts per clip, a chase or a ticking clock, no slow establishing shots, and a
   hook (the magic or the surprise) inside the first three seconds. End on a punchline or twist.
+- **The opening shape** (user's rule, 2026-11-27, from the Instagram numbers: Reels with the magic and a big face
+  on screen inside 1.5 s reached 15K-73K views; Reels that opened wide, static, or held one framing for 3 s
+  stayed at 2K-6K). Clip 1 starts with a silent shot of about 1 s in which the magic is ALREADY happening on
+  frame 0, big in the frame and moving (never "about to happen", never a wide or establishing shot, never a
+  small figure far away), then cuts at about 00:01.000 to a close-up of a face shouting the first line. The
+  first gag's payoff is on screen by 1.5 s, something new happens every second for the first 5 s, and the
+  important thing stays out of the top quarter of the frame, where the title is burned in for 2.6 s. Check
+  every plan with `python3 stories/_jobs/daily-4am/check_hook.py stories/<slug>` until it prints `[ok] hook`.
+- **Title overlay** (`Title overlay:` in `youtube.md`): 2-4 Tamil words, using only Tamil letters, digits and
+  `! ? . , -`. The title font has no emoji and no English letters; they came out as empty boxes on three Reels.
+  `add_title.py` and `make_thumb.py` now drop such characters.
 - **Dialogue heavy.** About three short spoken lines per clip (18–20 in the film), as quick back-and-forth between
   at least two speaking characters. Short, punchy lines suit the pacing, but write each line as a child
   would really say it and give it the time it needs; never trim a line to make it fit.
 - Write narration in English and dialogue in Tamil script, verbatim in both the story and the prompt.
+- **Tamil must be clear and right** (user's rule). Natural everyday spoken Tamil used with children in Tamil
+  Nadu, ONE register for the whole film (colloquial எங்க, இன்னைக்கு, போறேன் throughout; no mixing in formal
+  எங்கே, இன்று, போகிறேன்), exact spelling (vowel signs, pulli, ன/ண/ந, ல/ள/ழ, ர/ற, doubling), correct agreement
+  and case endings, common words a 4-8-year-old knows. Think through every line, and proofread all lines once
+  more with fresh eyes before rendering. Batch films do this in a separate `prompt_tamil.md` pass.
+- Background `claude -p` runs use `--model claude-opus-5-5 --effort high`.
 
 ## Clip prompts
 
@@ -76,6 +96,43 @@ For every line, the prompt must say who is speaking and who is not:
 - When characters speak together, say so explicitly and give the compound ID, e.g. `(S1,S2)`.
 - Do not end a clip on an open mouth if the next clip opens with a different character speaking; the next clip
   starts from that exact frame.
+
+### Body direction and orientation — required for every shot with a character
+
+The user saw renders where a child seen from behind had the head twisted round to face the camera, so the child
+looked as if running backwards. The video model fills in anything the prompt leaves open, and it likes to show
+faces, so it twists heads. For every character in every shot, write the orientation explicitly:
+
+- **Direction of travel and facing, together.** Say where the character moves in frame terms and that the whole
+  body faces that way: "Kuyil runs from left to right across the frame; her face, chest, knees and toes all point
+  to the right, the way she is running." Never write only "runs" or "chases".
+- **Camera side.** Say what the camera sees: "seen from the front", "in right-facing profile", "three-quarter
+  front view", or "seen from behind". For a shot from behind, say what is visible and what is not: "we see the
+  back of her head (the braid and jasmine), her back and the backs of her legs; her face is not visible in this
+  shot". Never ask for a face, an expression, a smile or speech in a shot from behind.
+- **The head turns with the body.** Add to every clip's style lines: "Natural anatomy at all times: every
+  character's head faces the same way as their chest, knees bend forward, feet point the way they walk; nobody's
+  head is ever turned backwards over their back, and nobody walks or runs backwards unless the script says so."
+- **Looking back.** If a running character must look back, write it as a brief profile glance: "turns her head
+  sideways to show her profile for a moment, shoulders and body still facing forward, then looks ahead again".
+  Better still, cut to a separate shot.
+- **Turning around.** Write a full-body turn ("turns her whole body around to face the camera"), never just the
+  head.
+- **Chases and walking shots.** Prefer the camera in front of the runner, moving backwards so she runs towards
+  the lens, or a side tracking shot in profile. These are the most stable. Use a shot from behind only for a
+  short moment with no face needed.
+- **Speaking shots.** The speaker faces the camera, or is in three-quarter front view. Nobody speaks while seen
+  from behind.
+- **Screen direction stays consistent** across the cuts of one action (the 180-degree rule). If a chase goes
+  left to right, every shot of that chase goes left to right, unless a shot shows the turn.
+- **Clear words.** Avoid ambiguous words such as "runs back" (back to where?). Write "runs towards the house,
+  away from the camera".
+- **Animals, vehicles and objects that come alive** follow the same rules: a goat walks head first, and a bus
+  drives with its front leading.
+- **Each clip's start.** Clip N starts on clip N-1's last frame. Write each character's position and facing in
+  that frame at the start of `[Shot 1]` ("Kuyil on the right of frame, facing left towards Paatti").
+- **The frame review checks this** for every clip: heads turned backwards, backward running, limbs bending
+  the wrong way, and a face appearing where the back should be.
 
 ### Look: bright, cinematic, attractive
 
@@ -106,6 +163,27 @@ eye-catching:
   4-step LoRA), make three candidates, and get the user's choice before rendering. Save the chosen one in
   `refs/` and leave it out of `plates[]` so it is not regenerated.
 
+## Video LoRAs
+
+- **Never render with the unlocked LoRA** (`minimax/M3_Unlocked_V3.1_B.safetensors`, user's rule 2026-11-20).
+  `VIDEO_UNLOCK_LORA` is empty in `.env` and `config.py`, and the batch runners export it empty. The render
+  log must say `unlock=off` for every clip. The turbo LoRA (`lora=on`, 8-step speed LoRA) stays.
+
+## 2-pass workflow (user's request, 2026-11-21)
+
+- `comfyui/minimax_h3_2pass_ref2va.json`, built from `VRGDG_MiniMaxH3_2Pass_MusicVideo_Shareable` (its adult-content
+  DeepSeek prompt node removed; Claude writes every prompt). Pass 1: full model, no LoRA, res_multistep/simple
+  25 steps at half size; learned 3D latent upscaler x2; pass 2: fl2v turbo 8-step LoRA, 4 steps, denoise 0.35; H3's
+  own audio; the previous clip's last frame pinned on both passes (AddGuide). No unlocked LoRA anywhere.
+- Render with `RENDERER=2pass PLAN_MAX_FRAMES=362 TWOPASS_SAMPLE=1600x900 bash render_batch.sh stories/<slug>`
+  (make_film.py then calls `render_movie_2pass.py`; check_plan.py takes the ceiling from PLAN_MAX_FRAMES).
+- Benchmark (`stories/_jobs/bench-2pass-20261121/bench.md`): with pass 2 at 1920x1080 a clip can be at most about
+  10 s (243 frames; 12 s and longer run out of memory in pass 2's attention, ComfyUI runs --lowvram --reserve-vram
+  25). With pass 2 sampled at about 1600x900 and upscaled to 1080p by RTX VSR, 15.08 s (362 frames) fits (30.3 GB
+  peak) and 17.2 s does not. 15.1 s is also the model's trained maximum, so **the clip ceiling is 362 frames**.
+  Plan stories in beats of up to 15 s; a beat that is longer is split. Speed: about 63 s of render per second of
+  video at this setting (15.9 min for a 15 s clip).
+
 ## After the render
 
 - Probe `clips/film.mp4` for duration and an audio track, and look at a contact sheet (a frame every 2.5 s) to
@@ -131,6 +209,11 @@ eye-catching:
   15 minutes for up to 12 hours instead of failing the film (the background `claude -p` runs share the user's
   subscription limits). Never edit a batch script while it is running; write a new version and hand over at
   the STOP check (`handoff.sh`).
+- A scheduled resume runs from a systemd timer (`hahakids-batch-resume.timer`, started at 04:30 on 2026-11-20).
+  It runs `batch-20261118/resume_at.sh`, which finishes films 9-10 and then starts the fun-only batch
+  (`batch-20261120-fun`, status in its own `status.log`, its own `STOP`). The fun batch has NO film limit
+  (user's rule): it makes films one after another until the user says pause or stop (create its `STOP`). It
+  stops by itself only if 3 films in a row fail.
 - Contact sheets: size the tile grid from the film's duration (`tile=6xROWS`, ROWS = ceil(ceil(duration/2.5)/6));
   a fixed `6x3` grid stops at 45 s and hid two clips of Seval Strike.
 - Headless review and timing runs must keep scratch files inside the job folder, not `/tmp`; say so in their
