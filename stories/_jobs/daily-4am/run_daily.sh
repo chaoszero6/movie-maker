@@ -1,0 +1,273 @@
+#!/bin/bash
+# run_daily.sh — the daily 04:00 film (user's request 2026-11-22). Started by hahakids-daily-film.timer.
+#   1. headless Claude plans a new fantasy + moral + fun Short (prompt_plan.md), then a fresh-eyes Tamil check, then
+#      the hook gate: check_hook.py must pass on the first three seconds (up to two repair runs, prompt_hookfix.md),
+#      or the day fails before the render (user's rule 2026-11-27);
+#   2. render with the 2-pass MiniMax H3 workflow at native 1080x1920 (clips <= 243 frames, unlocked LoRA off);
+#   3. headless Claude reviews the frames; 4. copy film, kit and review to the 245 server (checksums verified);
+#   5. wait for any other hahakids-* timer due before the deadline (e.g. a scheduled Instagram post);
+#   6. ONLY when Home Assistant powered the PC on this morning (boot after 03:50 today): POST the HA webhook
+#      (/root/temp/pc-agent-notify-home-assistant.md) with success or failed, then /root/desktop/switch-off.sh.
+#      HA cuts the plug 5 minutes after the webhook. If the PC was already on, nothing is sent and it stays on.
+# No fixed deadline (user 2026-11-22): a step runs as long as it shows progress (files in the job / story folder change,
+# or the GPU is busy while rendering). A step with no progress for STALL_MIN minutes (default 45) is stopped and the
+# run fails. Claude usage-limit waits count as progress for up to USAGE_WAIT_H hours (default 6).
+# On failure the HA run still notifies "failed" and powers off.
+# Every Claude step uses Opus 5.5 (claude-opus-5-5) at high effort (user 2026-11-24: Fable needs paid usage credits).
+# Status: stories/_jobs/daily-4am/status.log and <date>/status.log.
+# Test:   DRY_RUN=1 bash run_daily.sh   (no Claude, no render, no copy, no webhook, no power-off; prints the steps)
+set -uo pipefail
+export PATH="/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export HOME=/root
+export RENDERER=2pass PLAN_MAX_FRAMES=243 VIDEO_UNLOCK_LORA=   # never the unlocked LoRA (user rule 2026-11-20)
+ROOT=/root/temp/movie-maker
+DAILY=$ROOT/stories/_jobs/daily-4am
+NOTIFY_DOC=/root/temp/pc-agent-notify-home-assistant.md
+SWITCH_OFF=/root/desktop/switch-off.sh
+HOST=root@192.168.0.245
+REMOTE_BASE=/storage/ChaosWares2/Videos/tamil-stories
+DRY_RUN="${DRY_RUN:-0}"
+DAY="$(date +%F)"
+JOB="$DAILY/$DAY"
+START=$(date +%s)
+STALL=$(( ${STALL_MIN:-45} * 60 ))
+USAGE_WAIT=$(( ${USAGE_WAIT_H:-6} * 3600 ))
+SSH=(-o BatchMode=yes -o ConnectTimeout=15)
+cd "$ROOT" || exit 1
+mkdir -p "$JOB"
+
+log() { echo "$(date '+%F %T') $*" | tee -a "$JOB/status.log" >> "$DAILY/status.log"; }
+SLUG=""
+# newest change (epoch s) in the job folder and, once known, the story folder
+last_change() {
+    local d=("$JOB"); [ -n "$SLUG" ] && [ -d "$ROOT/stories/$SLUG" ] && d+=("$ROOT/stories/$SLUG")
+    find "${d[@]}" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1
+}
+gpu_busy() { local u; u=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | sort -n | tail -1); [ "${u:-0}" -ge 30 ]; }
+# progress_watch <label> <gpu 0|1> <cmd...>: run cmd; stop it if nothing changes for STALL seconds (with gpu=1, a busy GPU
+# also counts as progress). Returns the command's exit status, or 124 when stopped for no progress.
+progress_watch() {
+    local label="$1" gpu="$2"; shift 2
+    setsid "$@" & local pid=$! seen now lc
+    seen=$(date +%s)
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 60; now=$(date +%s); lc=$(last_change); lc=${lc:-0}
+        [ "$lc" -gt "$seen" ] && seen=$lc
+        [ "$gpu" = 1 ] && gpu_busy && seen=$now
+        if [ $(( now - seen )) -ge "$STALL" ]; then
+            log "$label: no progress for $(( (now - seen) / 60 )) minutes; stopping it"
+            kill -TERM -- -"$pid" 2>/dev/null; sleep 30; kill -KILL -- -"$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null; return 124
+        fi
+    done
+    wait "$pid"
+}
+
+exec 9> "$DAILY/.lock"
+flock -n 9 || { echo "$(date '+%F %T') another run is active; not started" >> "$DAILY/status.log"; exit 0; }
+if [ "$DRY_RUN" != 1 ]; then
+    [ -f "$JOB/started" ] && { echo "$(date '+%F %T') $DAY already ran; not started again" >> "$DAILY/status.log"; exit 0; }
+    # Persistent=true catches up a missed 04:00 after a late boot; only within the morning window, never when
+    # someone switches the PC on later in the day.
+    if [ "$START" -ge "$(date -d "$DAY 05:00" +%s)" ] && [ -z "${FORCE_RUN:-}" ]; then
+        echo "$(date '+%F %T') $DAY: catch-up start after 05:00 (PC switched on late); skipped" >> "$DAILY/status.log"; exit 0
+    fi
+    date '+%F %T' > "$JOB/started"
+fi
+
+# Did Home Assistant power the PC on this morning? (boot between 03:50 and 04:30 today)
+BOOT=$(date -d "$(uptime -s)" +%s)
+if [ "$BOOT" -ge "$(date -d "$DAY 03:50" +%s)" ] && [ "$BOOT" -le "$(date -d "$DAY 04:30" +%s)" ]; then HA_BOOT=1; else HA_BOOT=0; fi
+[ -n "${FORCE_HA_BOOT:-}" ] && HA_BOOT="$FORCE_HA_BOOT"
+log "DAY START $DAY (boot $(uptime -s), HA boot: $([ $HA_BOOT = 1 ] && echo yes || echo no), stop after ${STALL_MIN:-45} min without progress$([ "$DRY_RUN" = 1 ] && echo ', DRY RUN'))"
+
+CLAUDE_OPTS=(--output-format stream-json --verbose --permission-mode dontAsk
+             --allowedTools "Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch"
+             --disallowedTools "Bash(rm:*),Bash(git:*),Bash(ssh:*),Bash(scp:*),Bash(systemctl:*),Bash(shutdown:*),Bash(poweroff:*),Bash(reboot:*),Bash(upsmon:*),Bash(curl:*),Bash(bash render_batch.sh:*)")
+
+# claude_run <model> <prompt file> <transcript base>: headless Claude under the progress watchdog (its stream-json
+# transcript grows while it works). A usage limit waits 15 min and retries, up to USAGE_WAIT in total; other failures
+# retry twice, 5 minutes apart.
+claude_run() {
+    local model="$1" prompt="$2" out="$3" try=0 other=0 waited=0
+    while :; do
+        try=$((try+1))
+        progress_watch "claude $(basename "$prompt" .md)" 0 bash -c 'claude -p "$(cat "$1")" --model "$2" --effort high "${@:5}" > "$3" 2> "$4" < /dev/null' \
+            _ "$prompt" "$model" "$out.$try.jsonl" "$out.$try.err" "${CLAUDE_OPTS[@]}" && return 0
+        if tail -c 20000 "$out.$try.jsonl" "$out.$try.err" 2>/dev/null | grep -q -E "credits_required|requires usage credits"; then
+            log "Claude says this model needs paid usage credits; not retrying"; return 1
+        fi
+        if tail -c 20000 "$out.$try.jsonl" "$out.$try.err" 2>/dev/null \
+                | grep -q -i -E "usage limit|rate.?limit|limit reached|hit your .*limit|limit will reset|overloaded"; then
+            [ "$waited" -ge "$USAGE_WAIT" ] && { log "usage limit still reached after $(( waited / 3600 )) h; giving up"; return 1; }
+            log "Claude usage limit (attempt $try); waiting 15 minutes"; sleep 900; waited=$(( waited + 900 ))
+        else
+            other=$((other+1)); [ "$other" -ge 3 ] && return 1
+            log "claude run failed (attempt $try); retrying in 5 minutes"; sleep 300
+        fi
+    done
+}
+
+copy_to_245() {   # <slug>
+    local slug="$1" dest="$REMOTE_BASE/$1" src name ok try
+    local -A files=(["stories/$slug/clips/film.mp4"]="$slug.mp4" ["stories/$slug/youtube.md"]="youtube.md"
+                    ["stories/$slug/review.md"]="review.md" ["stories/$slug/contact_sheet.png"]="contact_sheet.png")
+    for try in 1 2 3; do
+        ok=1
+        ssh "${SSH[@]}" "$HOST" "mkdir -p '$dest'" || ok=0
+        for src in "${!files[@]}"; do
+            [ -f "$src" ] || continue
+            name="${files[$src]}"
+            scp -q "${SSH[@]}" "$src" "$HOST:$dest/$name" || { ok=0; continue; }
+            [ "$(sha256sum "$src" | cut -d' ' -f1)" = \
+              "$(ssh "${SSH[@]}" "$HOST" "sha256sum '$dest/$name'" | cut -d' ' -f1)" ] || ok=0
+        done
+        [ "$ok" = 1 ] && return 0
+        sleep 60
+    done
+    return 1
+}
+
+# Wait for every other hahakids-* timer that fires within the next WAIT_WINDOW_H hours (default 3), and for its
+# service to finish, so a scheduled post (e.g. Instagram at 07:00) is not cut off by the power-off.
+wait_other_jobs() {
+    local horizon=$(( $(date +%s) + ${WAIT_WINDOW_H:-3} * 3600 )) t svc next nexts busy
+    local cap=$(( horizon + 3600 ))
+    while :; do
+        busy=""
+        for t in $(systemctl list-units --type=timer --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
+            [ "$t" = hahakids-daily-film.timer ] && continue
+            svc="${t%.timer}.service"
+            next=$(systemctl show -p NextElapseUSecRealtime --value "$t")
+            nexts=$( [ -n "$next" ] && [ "$next" != "n/a" ] && date -d "$next" +%s 2>/dev/null || echo 0 )
+            if { [ "$nexts" -gt 0 ] && [ "$nexts" -le "$horizon" ]; } || systemctl is-active --quiet "$svc"; then busy="$busy $t"; fi
+        done
+        for svc in $(systemctl list-units --type=service --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
+            [ "$svc" = hahakids-daily-film.service ] || busy="$busy $svc"
+        done
+        [ -z "$busy" ] && return 0
+        [ "$(date +%s)" -ge "$cap" ] && { log "still waiting for$busy at the cap; going on"; return 0; }
+        [ "${said:-}" = "$busy" ] || { log "waiting for other channel jobs:$busy"; said="$busy"; }
+        [ "$DRY_RUN" = 1 ] && { log "(dry run: not waiting)"; return 0; }
+        sleep 30
+    done
+}
+
+notify_and_power_off() {   # <status> [detail]
+    local status="$1" detail="${2:-}" body url i sent=0
+    if [ "$HA_BOOT" != 1 ]; then log "PC was already on before 03:50: no Home Assistant notify, no power-off"; return 0; fi
+    wait_other_jobs
+    if [ "$status" = success ]; then body='{"status":"success"}'
+    else body=$(python3 -c 'import json,sys; print(json.dumps({"status":"failed","detail":sys.argv[1][:120]}))' "$detail"); fi
+    url=$(grep -o -m1 'http://192\.168\.0\.245:8123/api/webhook/[A-Za-z0-9_]*' "$NOTIFY_DOC")
+    [ -n "$url" ] || { log "webhook URL not found in $NOTIFY_DOC; not notifying, not powering off"; return 1; }
+    if [ "$DRY_RUN" = 1 ]; then log "(dry run) would POST $body to the Home Assistant webhook, then run $SWITCH_OFF"; return 0; fi
+    for i in $(seq 1 10); do
+        if curl -sf -m 10 -X POST -H "Content-Type: application/json" -d "$body" "$url" > /dev/null; then
+            log "Home Assistant notified ($body), attempt $i"; sent=1; break
+        fi
+        log "notify attempt $i failed, retrying in 30 s"; sleep 30
+    done
+    [ "$sent" = 1 ] || log "Home Assistant notify FAILED 10 times; the plug stays on"
+    [ "${NOTIFY_TEST:-0}" = 1 ] && { log "NOTIFY_TEST: stopping before power-off"; return 0; }
+    sync; sleep 10
+    log "closing the container's Chrome cleanly, then powering off: $SWITCH_OFF"
+    /usr/local/sbin/claude-desktop-clean-stop.sh
+    sync
+    bash "$SWITCH_OFF"
+}
+
+finish() {   # <status> [detail]
+    if [ "$1" = success ]; then log "DAY DONE ${SLUG:-}"; else log "DAY FAILED: $2"; fi
+    [ "$DRY_RUN" = 1 ] || date '+%F %T' > "$JOB/finished"
+    # Discord DM through Hermes Focus (user's request 2026-11-27); never blocks the power-off
+    if [ "$DRY_RUN" != 1 ] || [ -n "${NOTIFY_TEST:-}" ]; then
+        if [ "$1" = success ]; then d="film ready: stories/${SLUG:-} ($(ffprobe -v error -show_entries format=duration -of csv=p=0 "stories/${SLUG:-x}/clips/film.mp4" 2>/dev/null | cut -d. -f1) s), copied to 245; it posts at 19:30"
+        else d="${2:-}"; fi
+        timeout 300 bash "$ROOT/stories/_jobs/notify/notify.sh" morning "$1" "$d" "" "$JOB/status.log" < /dev/null
+    fi
+    notify_and_power_off "$@"
+    exit 0
+}
+
+if [ "$DRY_RUN" = 1 ]; then
+    log "(dry run) would plan, Tamil-check, render (RENDERER=$RENDERER PLAN_MAX_FRAMES=$PLAN_MAX_FRAMES VIDEO_UNLOCK_LORA='$VIDEO_UNLOCK_LORA'), review and copy to 245"
+    ssh "${SSH[@]}" "$HOST" true && log "(dry run) ssh to 245 ok" || log "(dry run) ssh to 245 FAILED"
+    command -v claude >/dev/null && log "(dry run) claude: $(claude --version 2>/dev/null | head -1)"
+    SLUG=dry-run; finish success
+fi
+
+# Network (the PC has just booted)
+for i in $(seq 1 20); do
+    ping -c1 -W2 192.168.0.245 >/dev/null 2>&1 && curl -s -m 10 -o /dev/null https://api.anthropic.com && break
+    [ "$i" = 20 ] && finish failed "network not ready"
+    sleep 30
+done
+
+for p in plan tamil hookfix review; do
+    sed -e "s#{{JOB}}#${JOB#"$ROOT"/}#g" -e "s#{{DAILY}}#${DAILY#"$ROOT"/}#g" "$DAILY/prompt_$p.md" > "$JOB/prompt_$p.md"
+done
+plan_secs() { python3 -c "import json; m=json.load(open('stories/$1/movie.json')); print(round(sum(c['duration_frames'] for c in m['clips'])/24))"; }
+
+# 1. Plan
+log "planning: Claude is choosing a fantasy + moral + fun idea and writing the story, plan and kit"
+claude_run claude-opus-5-5 "$JOB/prompt_plan.md" "$JOB/claude_plan" || finish failed "planning did not complete"
+SLUG="$(tr -d ' \n\r' < "$JOB/slug" 2>/dev/null)"
+[ -n "$SLUG" ] || finish failed "planning wrote no slug"
+STORY="stories/$SLUG"
+{ [ -n "$SLUG" ] && python3 check_plan.py "$STORY" >> "$JOB/run.log" 2>&1; } || finish failed "no valid plan (slug '$SLUG')"
+secs=$(plan_secs "$SLUG")
+{ [ "$secs" -ge 40 ] && [ "$secs" -le 75 ]; } || finish failed "plan is $secs s, outside 40-75 s"
+log "plan validated: $STORY ($secs s)"
+
+# 1b. Tamil check
+log "tamil check: Claude is proofreading every Tamil line"
+claude_run claude-opus-5-5 "$JOB/prompt_tamil.md" "$JOB/claude_tamil" || log "tamil check failed; continuing with the plan as written"
+python3 check_plan.py "$STORY" >> "$JOB/run.log" 2>&1 || finish failed "plan does not validate after the tamil check"
+secs=$(plan_secs "$SLUG")
+{ [ "$secs" -ge 40 ] && [ "$secs" -le 75 ]; } || finish failed "plan is $secs s after the tamil check"
+
+# 1c. Hook gate (user's rule 2026-11-27): the first three seconds must pass check_hook.py, or nothing is rendered.
+# A plan that fails gets up to two repair runs (prompt_hookfix.md); if it still fails, the day fails before the
+# render. Only real findings ("[hook] ..." lines) block: if the checker itself crashes, the film goes ahead.
+hook_check() { python3 "$DAILY/check_hook.py" "$STORY" > "$JOB/hook_check.txt" 2>&1; }
+fix=0
+until hook_check; do
+    if ! grep -q '^\[hook\]' "$JOB/hook_check.txt"; then
+        log "WARNING: hook checker did not run cleanly ($(tail -1 "$JOB/hook_check.txt" | cut -c1-120)); rendering anyway"
+        break
+    fi
+    [ "$fix" -ge 2 ] && finish failed "opening hook still fails after 2 repair runs: $(grep -m1 '^\[hook\]' "$JOB/hook_check.txt" | cut -c1-160)"
+    fix=$((fix+1))
+    log "hook check: $(grep -c '^\[hook\]' "$JOB/hook_check.txt") problem(s) in the first 3 seconds; Claude is repairing the opening (run $fix of 2)"
+    claude_run claude-opus-5-5 "$JOB/prompt_hookfix.md" "$JOB/claude_hookfix$fix" || log "hook repair run $fix did not complete"
+    python3 check_plan.py "$STORY" >> "$JOB/run.log" 2>&1 || finish failed "plan does not validate after the hook repair"
+    secs=$(plan_secs "$SLUG")
+    { [ "$secs" -ge 40 ] && [ "$secs" -le 75 ]; } || finish failed "plan is $secs s after the hook repair"
+done
+grep -q '^\[ok\]' "$JOB/hook_check.txt" && log "hook check: $(grep -m1 '^\[ok\]' "$JOB/hook_check.txt" | cut -c6-)"
+
+# 2. Render (2-pass, plates then clips)
+log "rendering (2-pass, 1080x1920): progress in $STORY/render.log"
+progress_watch render 1 env RENDER_FOREGROUND=1 bash -c 'bash render_batch.sh "$1" >> "$1/render.log" 2>&1' _ "$STORY"
+rc=$?
+[ "$rc" = 124 ] && finish failed "render stalled (no progress for ${STALL_MIN:-45} min)"
+[ "$rc" = 0 ] && [ -f "$STORY/clips/film.mp4" ] || finish failed "render exited $rc"
+if grep -q "unlock=on" "$STORY/render.log"; then finish failed "render log shows unlock=on"; fi
+dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$STORY/clips/film.mp4")
+ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "$STORY/clips/film.mp4" | grep -q audio \
+    || log "WARNING: film has no audio track"
+rows=$(python3 -c "import math; print(max(1, math.ceil(math.ceil($dur/2.5)/6)))")
+ffmpeg -v error -y -i "$STORY/clips/film.mp4" -vf "fps=1/2.5,scale=480:-1,tile=6x$rows" -frames:v 1 \
+    "$STORY/contact_sheet.png" >> "$JOB/run.log" 2>&1
+log "rendered: $STORY/clips/film.mp4 ($(printf %.1f "$dur") s, unlock=off x$(grep -c 'unlock=off' "$STORY/render.log"))"
+
+# 3. Review (not fatal)
+log "reviewing: Claude is checking the frames"
+claude_run claude-opus-5-5 "$JOB/prompt_review.md" "$JOB/claude_review" || log "review step failed; the film itself is fine"
+
+# 4. Copy to 245
+if copy_to_245 "$SLUG"; then log "copied to 245: $REMOTE_BASE/$SLUG/ - checksums match"
+else finish failed "copy to 245 failed (film is in $STORY/clips/film.mp4)"; fi
+
+finish success
