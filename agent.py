@@ -32,6 +32,7 @@ HERE = Path(__file__).resolve().parent
 STORIES = config.stories_dir().resolve()
 MAX_STEPS = 12          # tool rounds per request
 MAX_TOOL_OUTPUT = 3000  # characters of script output passed back to the model
+MAX_TOOL_ECHO = 1500    # characters of a tool result put in the transcript (see redact())
 
 SYSTEM = """\
 You are the operator of a story-to-film pipeline on the user's machine. You work only by \
@@ -44,9 +45,13 @@ it to a file and give you the path.
 
 Making a film from a story file:
 1. write_plan with the file path (pass the title, aspect ratio or dialogue language only if \
-the user stated them). If the user says anything about HOW to film it — shot sizes, framing, \
-camera, lighting, mood, pacing, style — pass those words unchanged as "direction"; never drop, \
-shorten or reinterpret them. It creates the story folder and validates the plan itself.
+the user stated them; when they do not name a language, leave dialogue_language empty — the \
+planner defaults it to English). If the user says anything about HOW to film it — shot sizes, \
+framing, camera, lighting, mood, pacing, style, look, or how characters should speak — pass \
+those words unchanged as "direction"; never drop, shorten or reinterpret them. It creates the \
+story folder and validates the plan itself. The planner splits the story into scenes and \
+beats and writes one or more clips per beat at a slow, detailed pace; there is no fixed clip, \
+beat or scene count.
 2. start_render on the story folder it reports. The render is detached and takes a long \
 time: do not wait for it. Report the story folder, the film path and the log path, then stop.
 
@@ -56,8 +61,11 @@ shows what exists. To change how an existing film is shot, call write_plan on it
 folder with the new direction and overwrite=true, then start_render with from_clip=1.
 
 If a tool fails, read its error. Re-run only when the error says a retry can help (for \
-example the render was interrupted: start_render resumes and keeps finished work). Otherwise \
-report the error to the user as it is. Keep your replies short and factual.
+example the render was interrupted: start_render resumes and keeps finished work; a write_plan \
+that stopped on a bad model reply keeps the parts it already validated, so running it again \
+continues from there when those parts still match the story and settings; pass overwrite=true \
+only to start the plan from scratch). Otherwise report the error to the user as it is, and if \
+it is about the model's reply, quote it. Keep your replies short and factual.
 """
 
 TOOLS = [
@@ -106,6 +114,18 @@ def run(cmd: list) -> str:
     res = subprocess.run([str(c) for c in cmd], cwd=HERE, capture_output=True, text=True)
     out = (res.stdout + res.stderr).strip()
     return f"exit {res.returncode}\n{out[-MAX_TOOL_OUTPUT:]}"
+
+
+def redact(text: str) -> str:
+    """What the operator sees of a tool result: first line plus a shortened status report.
+
+    Scripts are written not to echo story text, but a failure message can quote a
+    sentence of the story, so the transcript keeps only a short excerpt.
+    """
+    lines = text.splitlines()
+    head = lines[:1]
+    body = "\n".join(lines[1:])[-MAX_TOOL_ECHO:]
+    return "\n".join(head + ([body] if body else []))
 
 
 def story_dir(arg: str) -> Path:
@@ -228,7 +248,7 @@ def turn(messages: list, text: str) -> None:
             print(f"[tool] {fn['name']} {fn.get('arguments') or ''}", flush=True)
             result = call_tool(fn["name"], fn.get("arguments") or "")
             print("       " + result.splitlines()[0], flush=True)
-            messages.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": redact(result)})
     print(f"[agent] stopped after {MAX_STEPS} tool rounds without a final answer", flush=True)
 
 

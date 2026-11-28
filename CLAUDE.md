@@ -214,6 +214,12 @@ eye-catching:
   (`batch-20261120-fun`, status in its own `status.log`, its own `STOP`). The fun batch has NO film limit
   (user's rule): it makes films one after another until the user says pause or stop (create its `STOP`). It
   stops by itself only if 3 films in a row fail.
+- The daily job (`stories/_jobs/daily-4am/run_daily.sh`, 04:00 timer) makes one film a day; `post_evening.sh` posts
+  it at 19:30. **On Saturday and Sunday it makes two films** (user's rule, 2026-11-28): film 1 as usual, then film 2
+  in `daily-4am/<date>/film2/`. Film 2 is posted at 12:35 by `hahakids-noon-post.timer` (`post_evening.sh` with
+  `POST_SLOT=noon`, status in `<date>/noon/status.log`), which ends with a Discord update, the one-off Home Assistant
+  webhook (`/root/temp/pc-oneoff-webhook.url`) and the power-off, only when Home Assistant switched the PC on for it
+  (boot 12:10-12:50). The timer is installed once as root with `daily-4am/install_noon_post.sh`.
 - Contact sheets: size the tile grid from the film's duration (`tile=6xROWS`, ROWS = ceil(ceil(duration/2.5)/6));
   a fixed `6x3` grid stops at 45 s and hid two clips of Seval Strike.
 - Headless review and timing runs must keep scratch files inside the job folder, not `/tmp`; say so in their

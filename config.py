@@ -35,6 +35,8 @@ DEFAULTS = {
     "VIDEO_REF_SIZE": "match",
     "VIDEO_TURBO_LORA": "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
     "VIDEO_TURBO_STRENGTH": "1.0",
+    "VIDEO_UNLOCK_LORA": "",
+    "VIDEO_UNLOCK_STRENGTH": "0.45",
     "CLIP_TIMEOUT": "7200",
     # GPU handover around a render batch
     "GPU_STOP_UNITS": "tts-idle-monitor.service strata-orca-iq3-xxs.service",

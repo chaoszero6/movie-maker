@@ -17,7 +17,7 @@ story.txt
    ▼
 stories/<slug>/
    story.txt      the story, verbatim
-   plan/          the plan's parts: bible.json, clips_pNNN.json  (write_plan.py)
+   plan/          the plan's parts: bible.json, structure.json, clips_bNNN.json  (write_plan.py)
    movie.json     the production plan (movie.schema.json)
    refs/          reference images/audio — user-supplied, or generated from plates[]
    frames/        clip_NNN_last.png anchors              (pipeline output)
@@ -83,14 +83,20 @@ The film appears at `stories/<slug>/clips/film.mp4`; progress is in
 unless you tell the operator to overwrite it. `sample_story.txt` is a
 three-paragraph story for a quick end-to-end test.
 
-1. Save your story as a text file. Paragraph boundaries matter: **one clip per
-   paragraph**. Give the operator the file's **path** — don't paste the story.
+1. Save your story as a text file. You can mark its own structure — a
+   `# SCENE` / `## SCENE` heading starts a scene, a `-`/`*`/`•` or `1.` line
+   starts a beat — or leave it as plain text and the planner splits it into
+   scenes and beats for you. The story is split into **beats** (the smallest
+   units of story) grouped into **scenes**; each beat becomes one or more
+   clips, paced slowly so every moment is shown. Give the operator the file's
+   **path** — don't paste the story.
 2. The operator calls `write_plan`: the local model writes the plan part by
-   part (film bible, then one paragraph at a time), each part is validated and
-   repaired, and the parts are combined into `stories/<slug>/movie.json`.
-   Anything you say about *how* to film it (shot sizes, framing, camera,
-   lighting, mood, pacing) is passed to the local model as directing notes,
-   applied to every clip, and saved in `stories/<slug>/direction.txt`.
+   part (film bible, then the scene/beat structure, then one beat at a time),
+   each part is validated and repaired, and the parts are combined into
+   `stories/<slug>/movie.json`. Anything you say about *how* to film it (shot
+   sizes, framing, camera, lighting, mood, pacing) is passed to the local model
+   as directing notes, applied to every clip, and saved in
+   `stories/<slug>/direction.txt`.
 3. The operator calls `start_render` (`render_batch.sh`), reports the story
    folder, film path and log path, and stops. Ask it for status later.
 
@@ -115,7 +121,8 @@ one model response:
 | Part | File | Model calls |
 |---|---|---|
 | Film bible: master style, characters, plates | `stories/<slug>/plan/bible.json` | 1 |
-| Clip(s) of each story paragraph | `stories/<slug>/plan/clips_pNNN.json` | 1 per paragraph |
+| Story structure: scenes → beats | `stories/<slug>/plan/structure.json` | 0 (parsed from markup) or 1 (model-derived) |
+| Clip(s) of each story beat | `stories/<slug>/plan/clips_bNNN.json` | 1 per beat |
 | Combined plan | `stories/<slug>/movie.json` | none |
 
 Each part is validated as soon as it is written and repaired by the model if
@@ -193,11 +200,14 @@ The stitch drops the duplicated frame 0 (and 1/24 s of audio) of anchored clips 
 
 ### Turbo LoRA
 
-The video workflow loads `VIDEO_TURBO_LORA` (default: the 8-step ref2v turbo
-LoRA, strength `VIDEO_TURBO_STRENGTH`) onto the H3 model, ahead of the sigma
-shift (node 6 in `comfyui/minimax_h3_ref2va_generic.json`). Set
-`VIDEO_TURBO_LORA=` to render without it, or pass `--turbo-lora NAME` for one
-run. Keep `VIDEO_STEPS` matched to the LoRA.
+The video workflow loads two LoRAs onto the H3 model, ahead of the sigma shift
+(`comfyui/minimax_h3_ref2va_generic.json`): node 6 is `VIDEO_TURBO_LORA` (default:
+the 8-step ref2v turbo LoRA, strength `VIDEO_TURBO_STRENGTH`) and node 7 is
+`VIDEO_UNLOCK_LORA` (default: `minimax/M3_Unlocked_V3.1_B.safetensors`, strength
+`VIDEO_UNLOCK_STRENGTH`), chained turbo then unlock. Set either name empty
+(`VIDEO_TURBO_LORA=` or `VIDEO_UNLOCK_LORA=`) to drop that loader, or pass
+`--turbo-lora NAME` / `--unlock-lora NAME` for one run. Keep `VIDEO_STEPS`
+matched to the turbo LoRA.
 For A/B variants call `render_movie.py` directly with its own `--out` and `--frames`.
 
 ### Hosted API instead of ComfyUI (`--direct`)
@@ -218,7 +228,8 @@ written against the v2 API reference and has not been run against the live API.
 ## Rules baked into the agent
 
 - **Raw fidelity** — scenes are transcribed exactly as written, never altered.
-- **Split by paragraph**, covering every beat in the paragraph.
+- **Split by beat** — the story is split into beats grouped into scenes; each
+  beat becomes one or more clips, paced slowly so every moment is shown.
 - **Continuity** — from clip 2: character reference images + the previous
   clip's last frame as the first-frame anchor (`<Picture K>` in
   `subject_definitions`, "the shot begins from" in `detailed_description`).
@@ -230,7 +241,7 @@ written against the v2 API reference and has not been run against the live API.
   and verbatim dialogue in `<d>[Language] ...</d>`.
 - **Durations** estimated from action beats + dialogue (~2.5 words/s normal),
   snapped up to the MiniMax-H3 `17n+5` frame grid at 24 fps (5.17 s floor,
-  15.79 s ceiling; longer paragraphs split into chained consecutive clips).
+  15.79 s ceiling; a beat that is longer is split into chained consecutive clips).
 - **Data only** — the agent never writes scripts into a story folder.
 
 ## The plan (`movie.json`)
@@ -244,7 +255,7 @@ movie.json
 │                  prompt                (identity + face + voice) }
 ├── plates[]     { path: "refs/….png", kind: character|environment|style,
 │                  character, prompt }   images to generate before rendering
-└── clips[]      { index, clip_id, paragraph, paragraph_text,
+└── clips[]      { index, clip_id, scene, beat, beat_text,
                    duration_seconds, duration_frames, task_type,
                    inputs { first_frame,
                             reference_images[]  { label: "Picture N", path,

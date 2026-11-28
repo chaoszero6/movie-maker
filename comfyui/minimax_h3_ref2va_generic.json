@@ -1,5 +1,5 @@
 {
-  "_comment": "Generic MiniMax-H3 ref2va workflow (ComfyUI API prompt format). TURBO LORA: node 6 (LoraLoaderModelOnly) sits between the DiT (node 1) and the sigma shift (node 20); render_movie.py fills its name/strength from VIDEO_TURBO_LORA / VIDEO_TURBO_STRENGTH and removes it (rewiring node 20 to node 1) when no LoRA is set. Placeholders filled by render_movie.py: prompt, length, seed, steps, output prefix, and ref_images.ref_image_0..8. One LoadImage (id 100+i) per reference; the script deletes unused slots. MiniMaxH3ReferenceToVideo.execute consumes references as the ref_images dict (keys ref_image_N), not as bare ref_image_N kwargs. FIRST-FRAME LOCK: node 110 (anchor LoadImage) feeds MiniMaxH3AddGuide node 11 (frame_idx 0), which appends a frame-0 keyframe latent to the ref2va conditioning so frame 0 is pinned to the previous clip's last frame (minimax_keyframes stacks with minimax_refs). The guider reads node 11; render_movie.py removes nodes 110/11 and rewires the guider to node 10 for clips without an anchor or with --lock off. Models: bf16 ref2va DiT + qwen3vl text encoder + H3 video/audio VAEs, 16:9 at 0.6 MP via ResolutionSelector.",
+  "_comment": "Generic MiniMax-H3 ref2va workflow (ComfyUI API prompt format). LORAS: node 6 (turbo, LoraLoaderModelOnly) then node 7 (unlock, LoraLoaderModelOnly) sit between the DiT (node 1) and the sigma shift (node 20). render_movie.py fills node 6 from VIDEO_TURBO_LORA / VIDEO_TURBO_STRENGTH and node 7 from VIDEO_UNLOCK_LORA / VIDEO_UNLOCK_STRENGTH, and drops either node (rewiring the chain) when its name is empty. Placeholders filled by render_movie.py: prompt, length, seed, steps, output prefix, and ref_images.ref_image_0..8. One LoadImage (id 100+i) per reference; the script deletes unused slots. MiniMaxH3ReferenceToVideo.execute consumes references as the ref_images dict (keys ref_image_N), not as bare ref_image_N kwargs. FIRST-FRAME LOCK: node 110 (anchor LoadImage) feeds MiniMaxH3AddGuide node 11 (frame_idx 0), which appends a frame-0 keyframe latent to the ref2va conditioning so frame 0 is pinned to the previous clip's last frame (minimax_keyframes stacks with minimax_refs). The guider reads node 11; render_movie.py removes nodes 110/11 and rewires the guider to node 10 for clips without an anchor or with --lock off. Models: bf16 ref2va DiT + qwen3vl text encoder + H3 video/audio VAEs, 16:9 at 0.6 MP via ResolutionSelector.",
   "1": {
     "class_type": "UNETLoader",
     "inputs": {
@@ -12,6 +12,14 @@
     "inputs": {
       "model": ["1", 0],
       "lora_name": "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "7": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": ["6", 0],
+      "lora_name": "minimax/M3_Unlocked_V3.1_B.safetensors",
       "strength_model": 1.0
     }
   },
@@ -90,7 +98,7 @@
   "20": {
     "class_type": "MiniMaxH3SigmaShift",
     "inputs": {
-      "model": ["6", 0],
+      "model": ["7", 0],
       "shift_video": 12.0,
       "shift_audio": 3.0
     }

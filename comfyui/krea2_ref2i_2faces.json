@@ -1,0 +1,216 @@
+{
+ "1": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "krea2_raw_bf16.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "2": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen3vl_4b_bf16.safetensors",
+   "type": "krea2",
+   "device": "default"
+  }
+ },
+ "3": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "qwen_image_vae.safetensors"
+  }
+ },
+ "5": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "1",
+    0
+   ],
+   "lora_name": "krea2_turbo_lora_rank_64_bf16.safetensors",
+   "strength_model": 1.0
+  }
+ },
+ "8": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "model": [
+    "5",
+    0
+   ],
+   "lora_name": "krea2_identity_edit_v1_2.safetensors",
+   "strength_model": 1.0
+  }
+ },
+ "13": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "FACE_A.png"
+  }
+ },
+ "14": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "FACE_B.png"
+  }
+ },
+ "15": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "13",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ]
+  }
+ },
+ "16": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "14",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ]
+  }
+ },
+ "20": {
+  "class_type": "EmptySD3LatentImage",
+  "inputs": {
+   "width": 1344,
+   "height": 768,
+   "batch_size": 1
+  }
+ },
+ "9": {
+  "class_type": "Krea2EditModelPatch",
+  "inputs": {
+   "model": [
+    "8",
+    0
+   ],
+   "source_latent": [
+    "15",
+    0
+   ],
+   "source_latent_b": [
+    "16",
+    0
+   ],
+   "ref_boost": 4.0,
+   "ref_boost_a": 4.0,
+   "fit_mode": "fit",
+   "vae": [
+    "3",
+    0
+   ],
+   "source_image": [
+    "13",
+    0
+   ],
+   "source_image_b": [
+    "14",
+    0
+   ],
+   "target_latent": [
+    "20",
+    0
+   ]
+  }
+ },
+ "17": {
+  "class_type": "Krea2EditGroundedEncode",
+  "inputs": {
+   "clip": [
+    "2",
+    0
+   ],
+   "prompt": "Describe the new picture with both people (first image = person A, second image = person B).",
+   "image": [
+    "13",
+    0
+   ],
+   "image_b": [
+    "14",
+    0
+   ],
+   "grounding_px": 768
+  }
+ },
+ "18": {
+  "class_type": "Krea2EditGroundedEncode",
+  "inputs": {
+   "clip": [
+    "2",
+    0
+   ],
+   "prompt": "",
+   "image": [
+    "13",
+    0
+   ],
+   "image_b": [
+    "14",
+    0
+   ],
+   "grounding_px": 768
+  }
+ },
+ "10": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "9",
+    0
+   ],
+   "positive": [
+    "17",
+    0
+   ],
+   "negative": [
+    "18",
+    0
+   ],
+   "latent_image": [
+    "20",
+    0
+   ],
+   "seed": 0,
+   "steps": 10,
+   "cfg": 1.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "denoise": 1.0
+  }
+ },
+ "11": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "10",
+    0
+   ],
+   "vae": [
+    "3",
+    0
+   ]
+  }
+ },
+ "12": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "11",
+    0
+   ],
+   "filename_prefix": "krea2_2faces"
+  }
+ },
+ "_comment": "Krea 2 ref2i with TWO face inputs (user's request, 2026-11-21).\n\n    python3 krea2_2faces.py template                      # write comfyui/krea2_ref2i_2faces.json (API format)\n    python3 krea2_2faces.py gen                           # test renders (ComfyUI)\n    /opt/comfyui/.venv/bin/python krea2_2faces.py score   # ArcFace: each output face vs face A and face B\n\nGraph: Krea 2 RAW bf16 + turbo LoRA (1.0) + identity-edit v1.2 LoRA (1.0), Qwen3-VL 4B text encoder (type krea2),\nQwen-Image VAE. Krea2EditModelPatch takes face A as the first reference (source_image, dial ref_boost_a) and face B\nas the second (source_image_b, dial ref_boost); Krea2EditGroundedEncode sees both pictures with the instruction.\nKSampler 10 steps, cfg 1, euler/simple (the identity-edit workflow's turbo settings). No Unlocked / KNP /\nfilter-bypass / NSFW LoRAs: this is for the children's channel.\n"
+}

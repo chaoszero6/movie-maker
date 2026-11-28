@@ -192,8 +192,6 @@
         "required": [
           "index",
           "clip_id",
-          "paragraph",
-          "paragraph_text",
           "duration_seconds",
           "duration_frames",
           "task_type",
@@ -214,12 +212,28 @@
             "type": "string",
             "pattern": "^clip_[0-9]{3}$"
           },
+          "scene": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The source scene number (1-based) this clip belongs to."
+          },
+          "beat": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The source beat number (1-based within its scene) this clip belongs to."
+          },
+          "beat_text": {
+            "type": "string",
+            "description": "The verbatim story text of this clip's beat."
+          },
           "paragraph": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "Legacy: source paragraph number for plans written before the beat/scene model."
           },
           "paragraph_text": {
-            "type": "string"
+            "type": "string",
+            "description": "Legacy: the verbatim paragraph for plans written before the beat/scene model."
           },
           "duration_seconds": {
             "type": "number",

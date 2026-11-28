@@ -13,6 +13,10 @@
 # or the GPU is busy while rendering). A step with no progress for STALL_MIN minutes (default 45) is stopped and the
 # run fails. Claude usage-limit waits count as progress for up to USAGE_WAIT_H hours (default 6).
 # On failure the HA run still notifies "failed" and powers off.
+# Saturday and Sunday (user's request 2026-11-28): TWO films. After film 1 is copied, this script runs itself again
+# with FILM2=1 in <date>/film2 (same plan, checks, render, review and copy; no notify, no power-off). Film 1 is posted
+# at 19:30 as usual; film 2 at 12:35 by hahakids-noon-post.timer (post_evening.sh with POST_SLOT=noon). The Discord
+# message, the Home Assistant webhook and the power-off come once, after both films.
 # Every Claude step uses Opus 5.5 (claude-opus-5-5) at high effort (user 2026-11-24: Fable needs paid usage credits).
 # Status: stories/_jobs/daily-4am/status.log and <date>/status.log.
 # Test:   DRY_RUN=1 bash run_daily.sh   (no Claude, no render, no copy, no webhook, no power-off; prints the steps)
@@ -28,7 +32,10 @@ HOST=root@192.168.0.245
 REMOTE_BASE=/storage/ChaosWares2/Videos/tamil-stories
 DRY_RUN="${DRY_RUN:-0}"
 DAY="$(date +%F)"
-JOB="$DAILY/$DAY"
+JOB="${JOB_OVERRIDE:-$DAILY/$DAY}"
+FILM2="${FILM2:-}"            # set by this script itself when it runs again for the weekend's second film
+TAG=""; [ -n "$FILM2" ] && TAG="film 2: "
+weekend() { [ "$(date -d "$DAY" +%u)" -ge 6 ] || [ -n "${FORCE_FILM2:-}" ]; }   # Saturday or Sunday
 START=$(date +%s)
 STALL=$(( ${STALL_MIN:-45} * 60 ))
 USAGE_WAIT=$(( ${USAGE_WAIT_H:-6} * 3600 ))
@@ -36,7 +43,7 @@ SSH=(-o BatchMode=yes -o ConnectTimeout=15)
 cd "$ROOT" || exit 1
 mkdir -p "$JOB"
 
-log() { echo "$(date '+%F %T') $*" | tee -a "$JOB/status.log" >> "$DAILY/status.log"; }
+log() { echo "$(date '+%F %T') ${TAG}$*" | tee -a "$JOB/status.log" >> "$DAILY/status.log"; }
 SLUG=""
 # newest change (epoch s) in the job folder and, once known, the story folder
 last_change() {
@@ -63,6 +70,10 @@ progress_watch() {
     wait "$pid"
 }
 
+if [ -n "$FILM2" ]; then
+    # the second film of a weekend day: the first run started it, holds the lock and has made the once-a-day checks
+    [ "$DRY_RUN" = 1 ] || date '+%F %T' > "$JOB/started"
+else
 exec 9> "$DAILY/.lock"
 flock -n 9 || { echo "$(date '+%F %T') another run is active; not started" >> "$DAILY/status.log"; exit 0; }
 if [ "$DRY_RUN" != 1 ]; then
@@ -73,6 +84,7 @@ if [ "$DRY_RUN" != 1 ]; then
         echo "$(date '+%F %T') $DAY: catch-up start after 05:00 (PC switched on late); skipped" >> "$DAILY/status.log"; exit 0
     fi
     date '+%F %T' > "$JOB/started"
+fi
 fi
 
 # Did Home Assistant power the PC on this morning? (boot between 03:50 and 04:30 today)
@@ -132,7 +144,8 @@ copy_to_245() {   # <slug>
 # service to finish, so a scheduled post (e.g. Instagram at 07:00) is not cut off by the power-off.
 wait_other_jobs() {
     local horizon=$(( $(date +%s) + ${WAIT_WINDOW_H:-3} * 3600 )) t svc next nexts busy
-    local cap=$(( horizon + 3600 ))
+    local cap=$(( horizon + 3600 )) lim
+    local soon=$(( $(date +%s) + 1800 ))
     while :; do
         busy=""
         for t in $(systemctl list-units --type=timer --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
@@ -140,7 +153,10 @@ wait_other_jobs() {
             svc="${t%.timer}.service"
             next=$(systemctl show -p NextElapseUSecRealtime --value "$t")
             nexts=$( [ -n "$next" ] && [ "$next" != "n/a" ] && date -d "$next" +%s 2>/dev/null || echo 0 )
-            if { [ "$nexts" -gt 0 ] && [ "$nexts" -le "$horizon" ]; } || systemctl is-active --quiet "$svc"; then busy="$busy $t"; fi
+            # the weekend 12:35 post has its own power cycle (Home Assistant switches the PC on again for it), so
+            # it is waited for only when it is due within 30 minutes or already running
+            lim=$horizon; [ "$t" = hahakids-noon-post.timer ] && lim=$soon
+            if { [ "$nexts" -gt 0 ] && [ "$nexts" -le "$lim" ]; } || systemctl is-active --quiet "$svc"; then busy="$busy $t"; fi
         done
         for svc in $(systemctl list-units --type=service --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
             [ "$svc" = hahakids-daily-film.service ] || busy="$busy $svc"
@@ -180,9 +196,10 @@ notify_and_power_off() {   # <status> [detail]
 finish() {   # <status> [detail]
     if [ "$1" = success ]; then log "DAY DONE ${SLUG:-}"; else log "DAY FAILED: $2"; fi
     [ "$DRY_RUN" = 1 ] || date '+%F %T' > "$JOB/finished"
+    if [ -n "$FILM2" ]; then [ "$1" = success ] && exit 0; exit 1; fi   # the first run notifies and powers off
     # Discord DM through Hermes Focus (user's request 2026-11-27); never blocks the power-off
     if [ "$DRY_RUN" != 1 ] || [ -n "${NOTIFY_TEST:-}" ]; then
-        if [ "$1" = success ]; then d="film ready: stories/${SLUG:-} ($(ffprobe -v error -show_entries format=duration -of csv=p=0 "stories/${SLUG:-x}/clips/film.mp4" 2>/dev/null | cut -d. -f1) s), copied to 245; it posts at 19:30"
+        if [ "$1" = success ]; then d="film ready: stories/${SLUG:-} ($(ffprobe -v error -show_entries format=duration -of csv=p=0 "stories/${SLUG:-x}/clips/film.mp4" 2>/dev/null | cut -d. -f1) s), copied to 245; it posts at 19:30${EXTRA:-}"
         else d="${2:-}"; fi
         timeout 300 bash "$ROOT/stories/_jobs/notify/notify.sh" morning "$1" "$d" "" "$JOB/status.log" < /dev/null
     fi
@@ -194,6 +211,7 @@ if [ "$DRY_RUN" = 1 ]; then
     log "(dry run) would plan, Tamil-check, render (RENDERER=$RENDERER PLAN_MAX_FRAMES=$PLAN_MAX_FRAMES VIDEO_UNLOCK_LORA='$VIDEO_UNLOCK_LORA'), review and copy to 245"
     ssh "${SSH[@]}" "$HOST" true && log "(dry run) ssh to 245 ok" || log "(dry run) ssh to 245 FAILED"
     command -v claude >/dev/null && log "(dry run) claude: $(claude --version 2>/dev/null | head -1)"
+    weekend && log "(dry run) Saturday or Sunday: would then make a second film in $JOB/film2 for the 12:35 post"
     SLUG=dry-run; finish success
 fi
 
@@ -269,5 +287,24 @@ claude_run claude-opus-5-5 "$JOB/prompt_review.md" "$JOB/claude_review" || log "
 # 4. Copy to 245
 if copy_to_245 "$SLUG"; then log "copied to 245: $REMOTE_BASE/$SLUG/ - checksums match"
 else finish failed "copy to 245 failed (film is in $STORY/clips/film.mp4)"; fi
+
+# 5. Weekend: the second film (user's request 2026-11-28). Film 1 is marked done first, so the 19:30 post has it even
+# if the second film fails or the PC goes down while it is being made.
+EXTRA=""
+if [ -z "$FILM2" ] && weekend; then
+    log "DAY DONE $SLUG (film 1 of 2: it posts at 19:30 as usual)"
+    log "weekend: making the second film, for the 12:35 post (details in $JOB/film2/status.log)"
+    FILM2=1 FORCE_RUN=1 JOB_OVERRIDE="$JOB/film2" bash "$(readlink -f "$0")" 9>&-
+    rc2=$?
+    SLUG2="$(tr -d ' \n\r' < "$JOB/film2/slug" 2>/dev/null)"
+    if [ "$rc2" = 0 ] && [ -n "$SLUG2" ] && [ -f "stories/$SLUG2/clips/film.mp4" ]; then
+        dur2=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "stories/$SLUG2/clips/film.mp4" 2>/dev/null | cut -d. -f1)
+        log "weekend: second film ready: stories/$SLUG2 ($dur2 s); it posts at 12:35"
+        EXTRA="; second film ready: stories/$SLUG2 ($dur2 s), copied to 245; it posts at 12:35"
+    else
+        why=$(grep "DAY FAILED: " "$JOB/film2/status.log" 2>/dev/null | tail -1 | sed 's/^.*DAY FAILED: //')
+        finish failed "second film failed (${why:-exit $rc2}): no 12:35 post today; film 1 ($SLUG) is ready and posts at 19:30"
+    fi
+fi
 
 finish success

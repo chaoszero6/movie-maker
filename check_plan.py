@@ -21,10 +21,45 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCHEMA = HERE / "movie.schema.json"
 FPS = 24
-MIN_FRAMES, MAX_FRAMES = 90, 379        # 3.75 s .. 15.79 s on the 17n+5 grid
+MIN_FRAMES, MAX_FRAMES = 90, int(__import__("os").environ.get("PLAN_MAX_FRAMES", "379"))        # 3.75 s .. 15.79 s on the 17n+5 grid
+# PLAN_MAX_FRAMES raises the ceiling for the 2-pass renderer (render_movie_2pass.py), set from its benchmark.
 MAX_PICTURES, MAX_AUDIO = 9, 3          # MiniMaxH3ReferenceToVideo limits
 SECTIONS = ["subject_definitions:", "summary:", "retention_analysis:",
             "detailed_description:", "overall_soundscape:", "non_diegetic_music:"]
+# A section header as the model may still write it: "**summary**:", "# Detailed Description:",
+# "Summary: A shot." (any case). Group 1 is the name, group 2 whatever follows the colon.
+HEADER = re.compile(r"^[ \t]*(?:#{1,6}[ \t]*|[-*\u2022][ \t]*|\d+[.)][ \t]*)?\**[ \t]*"
+                    r"([A-Za-z][A-Za-z_ ]*?)[ \t]*\**[ \t]*:[ \t]*\**(.*)$")
+
+
+def normalize_prompt(prompt: str) -> str:
+    """Write every six-section header in MiniMax's canonical form, when that is unambiguous.
+
+    The model sometimes marks a section "**summary**:", writes "# Detailed Description:",
+    bullets it, or puts text on the header line. The workflow reads the exact lowercase
+    "name:" headers, so a cosmetic difference would make it silently ignore that section.
+    A line is rewritten only when it STARTS with one of the six section names (ignoring
+    case, markdown and a colon): the markdown is dropped and text after the colon is kept
+    on the next line. Anything else is left exactly as it is; a section that is really
+    missing stays missing, for check() to report.
+    """
+    if not isinstance(prompt, str):
+        return prompt
+    by_name = {section.rstrip(":").replace("_", " "): section for section in SECTIONS}
+    out: list[str] = []
+    for line in prompt.splitlines():
+        m = HEADER.match(line)
+        name = by_name.get(re.sub(r"[\s_]+", " ", m.group(1).strip().lower())) if m else None
+        if name is None:
+            out.append(line.rstrip())
+            continue
+        if out and out[-1].strip():
+            out.append("")
+        out.append(name)
+        rest = m.group(2).strip().strip("*").strip()
+        if rest:
+            out.append(rest)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
 def movie_path(arg) -> Path:
@@ -64,6 +99,10 @@ def schema_errors(movie: dict, keys: tuple = ()) -> list[str]:
     except ImportError:
         return missing
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    if MAX_FRAMES != 379:  # 2-pass renderer: raise the schema's clip-length ceiling to the benchmarked one
+        txt = json.dumps(schema).replace('"maximum": 15.79', f'"maximum": {MAX_FRAMES / FPS:.2f}').replace(
+            '"maximum": 379', f'"maximum": {MAX_FRAMES}')
+        schema = json.loads(txt)
     if not keys:
         found = jsonschema.Draft7Validator(schema).iter_errors(movie)
         paths = [(list(e.absolute_path), e) for e in found]
@@ -139,6 +178,11 @@ def _check_rules(movie: dict, story: Path) -> list[str]:
         if clip["index"] != pos or cid != f"clip_{pos:03d}":
             err(f"clips must be numbered 1..N without gaps (expected index {pos}, clip_{pos:03d})")
 
+        if not (all(k in clip for k in ("scene", "beat", "beat_text"))
+                or all(k in clip for k in ("paragraph", "paragraph_text"))):
+            err("needs the beat fields (scene, beat, beat_text) or the legacy "
+                "paragraph fields (paragraph, paragraph_text)")
+
         frames = clip["duration_frames"]
         if (frames - 5) % 17 or not MIN_FRAMES <= frames <= MAX_FRAMES:
             err(f"duration_frames {frames} is not on the 17n+5 grid within {MIN_FRAMES}..{MAX_FRAMES}")
@@ -188,9 +232,12 @@ def _check_rules(movie: dict, story: Path) -> list[str]:
         prompt = clip["prompt"]
         at = 0
         for section in SECTIONS:
-            m = re.compile(rf"^{re.escape(section)}", re.M).search(prompt, at)
+            m = re.compile(rf"^{re.escape(section)}[ \t]*$", re.M).search(prompt, at)
             if not m:
-                err(f"prompt is missing the '{section}' section, or its sections are out of order")
+                have = [ln.rstrip(":") for ln in re.findall(rf"^({re.escape(section.rstrip(':'))})", prompt, re.M | re.I)]
+                hint = (" — the header must be alone on its own line as exactly "
+                        f"'{section}'" if have else "")
+                err(f"prompt is missing the '{section}' section, or its sections are out of order{hint}")
                 break
             at = m.end()
         for tag, have in (("Picture", len(refs)), ("Audio", len(audio))):
