@@ -58,8 +58,9 @@
     {
       "index": 1,
       "clip_id": "clip_001",
-      "paragraph": 1,
-      "paragraph_text": "Arun unlocks the front door and steps into the dim bedroom. Meena stands by the mirror and unpins her saree, letting the pleats fall. \"Finally home,\" she sighs. \"Long day?\" Arun asks.",
+      "scene": 1,
+      "beat": 1,
+      "beat_text": "Arun unlocks the front door and steps into the dim bedroom. Meena stands by the mirror and unpins her saree, letting the pleats fall. \"Finally home,\" she sighs. \"Long day?\" Arun asks.",
       "duration_seconds": 7.29,
       "duration_frames": 175,
       "task_type": "reference generation",
@@ -125,8 +126,9 @@
     {
       "index": 2,
       "clip_id": "clip_002",
-      "paragraph": 2,
-      "paragraph_text": "Meena picks up the fallen saree and folds it over the chair. Arun joins her at the window. \"Rain again,\" she whispers, and he rests a hand on her shoulder.",
+      "scene": 1,
+      "beat": 2,
+      "beat_text": "Meena picks up the fallen saree and folds it over the chair. Arun joins her at the window. \"Rain again,\" she whispers, and he rests a hand on her shoulder.",
       "duration_seconds": 5.88,
       "duration_frames": 141,
       "task_type": "keyframe completion + reference generation",

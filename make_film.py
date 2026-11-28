@@ -53,6 +53,9 @@ from check_plan import check, load, resolve
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "comfyui" / "minimax_h3_ref2va_generic.json"
 RENDER = HERE / "render_movie.py"
+# RENDERER=2pass (env) renders clips with render_movie_2pass.py, the 2-pass workflow (2026-11-21).
+RENDER2 = HERE / "render_movie_2pass.py"
+TWO_PASS = __import__("os").environ.get("RENDERER", "") == "2pass"
 GENERATE = HERE / "generate.py"
 FPS = 24
 
@@ -206,6 +209,8 @@ def main() -> None:
             + (["--force"] if args.force else [])
         if args.direct:
             run([sys.executable, GENERATE, story, *selection])
+        elif TWO_PASS:
+            run([sys.executable, RENDER2, story, "--comfy", args.comfy, "--timeout", args.timeout, *selection])
         else:
             run([sys.executable, RENDER, story, "--comfy", args.comfy, "--lock", args.lock,
                  "--ref-size", args.ref_size, "--steps", args.steps,
@@ -213,6 +218,10 @@ def main() -> None:
 
     if "assemble" in stages:
         # The hosted API has no first-frame lock, so its clips have no duplicated frame 0 to drop.
+        if TWO_PASS:
+            run([sys.executable, RENDER2, story, "--stitch-only"])
+            log(f"done. film: {story / 'clips' / 'film.mp4'}")
+            return
         run([sys.executable, RENDER, story, "--stitch-only",
              "--lock", "off" if args.direct else args.lock])
         log(f"done. film: {story / 'clips' / 'film.mp4'}")

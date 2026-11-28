@@ -5,6 +5,7 @@ Usage:
     python3 render_movie.py stories/<slug> [--comfy http://127.0.0.1:8188]
                             [--megapixels 0.4] [--steps 8] [--lock dual|guide-only|off]
                             [--ref-size match|max] [--turbo-lora NAME] [--turbo-strength 1.0]
+                            [--unlock-lora NAME] [--unlock-strength 1.0]
                             [--from N | --clip N | --force] [--timeout 7200]
                             [--stitch | --stitch-only]
 
@@ -15,8 +16,9 @@ Flow per clip: upload reference images/audio -> build workflow from template ->
 POST /prompt -> poll history -> download video -> ffmpeg exact last frame ->
 frames/clip_NNN_last.png feeds the next clip. One film-wide seed (project.seed)
 is used for every clip. Stdlib only (plus ffmpeg/ffprobe on PATH). Defaults for
---comfy, --megapixels, --steps, --lock, --ref-size, --turbo-lora and --timeout come from .env
-(config.py).
+--comfy, --megapixels, --steps, --lock, --ref-size, --turbo-lora, --unlock-lora and
+--timeout come from .env (config.py). The unlock LoRA (node 7) is chained after the
+turbo LoRA (node 6); either name left empty drops that loader.
 
 Resume
 ------
@@ -44,6 +46,23 @@ adds a keyframe latent that the model re-injects on every sampling step:
 
 The locked frame 0 duplicates the previous clip's last frame, so --stitch drops
 frame 0 (and 1/24 s of audio) from every anchored clip after the first.
+
+Clean anchors (2026-11-28)
+--------------------------
+Each anchor used to be cut from the H.264 clip, so every hop added one round of
+compression on top of the VAE round trip, and colour drifted towards orange over a
+long chain (mazhai-murivu: blue mean 59 -> ~14 by clip 20). Two fixes, in this
+script only (render_movie_2pass.py keeps using extract_last_frame unchanged):
+
+    lossless last frame  the workflow gets two extra nodes (ImageFromBatch -1 ->
+                         SaveImage) and frames/clip_NNN_last.png is the decoded
+                         frame itself, never the mp4. ffmpeg stays as a fallback.
+    colour match         before an anchor is uploaded, its LAB colour (a/b mean and
+                         spread, L spread; brightness is left alone) is pulled
+                         towards the first clip's last frame by --color-match
+                         (VIDEO_COLOR_MATCH, default 0.5; 0 = off). The corrected copy
+                         is frames/clip_NNN_last_cm.png; clip_NNN_last.png stays the
+                         true last frame.
 """
 import argparse
 import json
@@ -172,7 +191,8 @@ def build_workflow(template: dict, clip: dict, project: dict, steps: int,
                    uploaded_refs: list[str], lock: str = "dual",
                    ref_size: str = "match", anchor_name: str | None = None,
                    uploaded_audio: list[str] = (), lora: str = "",
-                   lora_strength: float = 1.0, megapixels: float = 0.6) -> dict:
+                   lora_strength: float = 1.0, unlock_lora: str = "",
+                   unlock_strength: float = 1.0, megapixels: float = 0.6) -> dict:
     wf = json.loads(json.dumps(template))  # deep copy
     wf.pop("_comment", None)
     refs = list(clip["inputs"]["reference_images"])
@@ -200,7 +220,9 @@ def build_workflow(template: dict, clip: dict, project: dict, steps: int,
             ref_images[key] = [node_id, 0]
         else:
             wf.pop(node_id, None)
-    wf["10"]["inputs"]["ref_images"] = ref_images
+    # V3 autogrow input: flat "ref_images.ref_image_N" keys; a nested dict is silently dropped (2026-11-22 fix).
+    wf["10"]["inputs"].pop("ref_images", None)
+    wf["10"]["inputs"].update({f"ref_images.{k}": v for k, v in ref_images.items()})
     wf["10"]["inputs"]["ref_image_size"] = ref_size
     wf["10"]["inputs"]["prompt"] = prompt
     wf["10"]["inputs"]["length"] = clip["duration_frames"]  # 17n+5
@@ -226,12 +248,23 @@ def build_workflow(template: dict, clip: dict, project: dict, steps: int,
         wf.pop("11", None)
         wf["21"]["inputs"]["conditioning"] = ["10", 0]
 
-    if lora:  # turbo LoRA on the DiT, ahead of the sigma shift
+    # LoRA chain on the DiT, ahead of the sigma shift: node 1 -> 6 (turbo) -> 7 (unlock) -> 20.
+    # An empty name drops that loader and the next node reads whatever is still upstream.
+    if lora:
         wf["6"]["inputs"]["lora_name"] = lora
         wf["6"]["inputs"]["strength_model"] = lora_strength
+        upstream = "6"
     else:
         wf.pop("6", None)
-        wf["20"]["inputs"]["model"] = ["1", 0]
+        upstream = "1"
+    if unlock_lora:
+        wf["7"]["inputs"]["model"] = [upstream, 0]
+        wf["7"]["inputs"]["lora_name"] = unlock_lora
+        wf["7"]["inputs"]["strength_model"] = unlock_strength
+        upstream = "7"
+    else:
+        wf.pop("7", None)
+    wf["20"]["inputs"]["model"] = [upstream, 0]
 
     wf["22"]["inputs"]["noise_seed"] = int(project["seed"])
     wf["24"]["inputs"]["steps"] = steps
@@ -279,6 +312,58 @@ def extract_last_frame(video: Path, frame_path: Path):
     n = count_frames(video)
     ffmpeg("-i", str(video), "-vf", f"select=eq(n\\,{n - 1})",
            "-fps_mode", "passthrough", "-frames:v", "1", str(frame_path))
+
+
+# ---------------------------------------------------------------------------
+# Clean anchors (used by main() only; render_movie_2pass.py does not call these)
+# ---------------------------------------------------------------------------
+LAST_PICK_NODE, LAST_SAVE_NODE = "40", "41"
+
+
+def add_last_frame_output(wf: dict, clip_id: str) -> dict:
+    """Save the final decoded frame (VAEDecode node 30) as a lossless PNG next to the video."""
+    wf[LAST_PICK_NODE] = {"class_type": "ImageFromBatch",
+                          "inputs": {"image": ["30", 0], "batch_index": -1, "length": 1}}
+    wf[LAST_SAVE_NODE] = {"class_type": "SaveImage",
+                          "inputs": {"images": [LAST_PICK_NODE, 0],
+                                     "filename_prefix": f"movie/{clip_id}_last"}}
+    return wf
+
+
+def output_last_frame(entry: dict) -> dict | None:
+    images = (entry.get("outputs", {}).get(LAST_SAVE_NODE) or {}).get("images") or []
+    return images[0] if images else None
+
+
+def color_match(src: Path, ref: Path, dst: Path, strength: float) -> str:
+    """Write src with its colour pulled towards ref (LAB: a/b mean+std, L std; L mean kept)."""
+    import cv2  # lazy: only the single-pass render needs it
+    import numpy as np
+    s = cv2.imread(str(src), cv2.IMREAD_COLOR)
+    r = cv2.imread(str(ref), cv2.IMREAD_COLOR)
+    if s is None or r is None:
+        raise RuntimeError(f"colour match: cannot read {src if s is None else ref}")
+    sl = cv2.cvtColor(s, cv2.COLOR_BGR2LAB).astype(np.float32)
+    rl = cv2.cvtColor(r, cv2.COLOR_BGR2LAB).astype(np.float32)
+    out = sl.copy()
+    notes = []
+    # Shadows keep their own tint: a uniform a/b shift turns near-black areas blue.
+    shade = np.clip(sl[..., 0] / 110.0, 0.0, 1.0)
+    for ch, name, keep_mean in ((0, "L", True), (1, "a", False), (2, "b", False)):
+        sm, ss = sl[..., ch].mean(), sl[..., ch].std() + 1e-6
+        rm, rs = rl[..., ch].mean(), rl[..., ch].std() + 1e-6
+        tm = sm if keep_mean else sm + strength * (rm - sm)
+        ts = ss + strength * (rs - ss)
+        if keep_mean:
+            out[..., ch] = (sl[..., ch] - sm) * (ts / ss) + tm
+        else:
+            out[..., ch] = (sl[..., ch] - sm) * (ts / ss) + sm + (tm - sm) * shade
+        notes.append(f"{name} {sm:.0f}/{ss:.0f}->{tm:.0f}/{ts:.0f}")
+    res = cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(dst), res):
+        raise RuntimeError(f"colour match: cannot write {dst}")
+    return ", ".join(notes)
 
 
 def stitch(clips: list[tuple[dict, Path]], out_path: Path, locked: bool):
@@ -342,8 +427,14 @@ def main():
     ap.add_argument("--ref-size", choices=["match", "max"], default=config.get("VIDEO_REF_SIZE"),
                     help="ref image sizing; 'max' = better identity fidelity, slower")
     ap.add_argument("--turbo-lora", default=config.get("VIDEO_TURBO_LORA"), metavar="NAME",
-                    help="LoRA applied to the video model, as ComfyUI lists it; '' = none")
+                    help="turbo LoRA applied to the video model, as ComfyUI lists it; '' = none")
     ap.add_argument("--turbo-strength", type=float, default=config.get_float("VIDEO_TURBO_STRENGTH"))
+    ap.add_argument("--unlock-lora", default=config.get("VIDEO_UNLOCK_LORA"), metavar="NAME",
+                    help="second LoRA chained after the turbo LoRA; '' = none")
+    ap.add_argument("--unlock-strength", type=float, default=config.get_float("VIDEO_UNLOCK_STRENGTH"))
+    ap.add_argument("--color-match", type=float,
+                    default=float(config.get("VIDEO_COLOR_MATCH") or 0.5), metavar="0..1",
+                    help="pull each anchor's colour towards the first clip's last frame; 0 = off")
     ap.add_argument("--timeout", type=int, default=config.get_int("CLIP_TIMEOUT"),
                     help="seconds to wait for one clip")
     add_selection_args(ap)
@@ -366,10 +457,21 @@ def main():
         p = Path(ref_path)
         return p if p.is_absolute() else story / p
 
+    # Colour reference for anchors: the first clip's last frame (one hop, no inherited drift).
+    color_ref = frames_dir / f"clip_{clips[0]['index']:03d}_last.png"
+
     def upload(ref_path: str, role: str = "") -> str:
         # Prefix with the story name: ComfyUI's input dir is shared by every story.
         name = f"{story.name}__" + re.sub(r"[^\w.-]+", "_", ref_path).strip("_")
-        return upload_file(comfy, resolve(ref_path, role), name)
+        path = resolve(ref_path, role)
+        if (role == "first_frame" and ANCHOR_NAME_RE.search(ref_path) and args.color_match > 0
+                and color_ref.is_file() and path.resolve() != color_ref.resolve()):
+            matched = path.with_name(path.stem + "_cm.png")
+            note = color_match(path, color_ref, matched, args.color_match)
+            print(f"  colour match {path.name} -> {matched.name} "
+                  f"(strength {args.color_match}): {note}", flush=True)
+            path = matched
+        return upload_file(comfy, path, name)
 
     if not args.stitch_only:
         project = movie["project"]
@@ -410,17 +512,30 @@ def main():
                 print(f"[{cid}] {len(uploaded)} refs + {len(audio)} audio uploaded, "
                       f"length={clip['duration_frames']}f, "
                       f"{args.megapixels} MP, lock={args.lock if locked else 'none'}, "
-                      f"lora={'on' if args.turbo_lora else 'off'}, rendering...", flush=True)
+                      f"lora={'on' if args.turbo_lora else 'off'}, "
+                      f"unlock={'on' if args.unlock_lora else 'off'}, rendering...", flush=True)
                 wf = build_workflow(template, clip, project, args.steps, uploaded,
                                     lock=args.lock, ref_size=args.ref_size,
                                     anchor_name=anchor_name, uploaded_audio=audio,
                                     lora=args.turbo_lora, lora_strength=args.turbo_strength,
+                                    unlock_lora=args.unlock_lora,
+                                    unlock_strength=args.unlock_strength,
                                     megapixels=args.megapixels)
+                add_last_frame_output(wf, cid)
                 entry = run_prompt(comfy, wf, args.timeout)
                 fetch_output(comfy, output_video(entry, cid), video)
             except (RuntimeError, ValueError, OSError) as exc:
                 raise SystemExit(f"[{cid}] FAILED: {exc}") from None
-            extract_last_frame(video, last_frame)
+            png = output_last_frame(entry)
+            try:
+                if png is None:
+                    raise RuntimeError("workflow returned no last-frame PNG")
+                fetch_output(comfy, png, last_frame)
+                print(f"[{cid}] last frame saved losslessly from the decoder", flush=True)
+            except (RuntimeError, OSError) as exc:
+                print(f"[{cid}] lossless last frame unavailable ({exc}); cutting it from the mp4",
+                      flush=True)
+                extract_last_frame(video, last_frame)
             chain_changed = True
             print(f"[{cid}] done -> {video} (+ {last_frame})", flush=True)
         print("All clips rendered.", flush=True)
