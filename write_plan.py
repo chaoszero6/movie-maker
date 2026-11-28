@@ -56,6 +56,7 @@ import sys
 import time
 from pathlib import Path
 
+import adults_only
 import config
 import llm
 from check_plan import (FPS, MAX_FRAMES, MIN_FRAMES, SECTIONS, anchor_path, check, check_bible,
@@ -605,6 +606,12 @@ def write_part(path: Path, part: dict) -> None:
 
 
 # ---------------------------------------------------------------------------
+def stop_unless_adults(problems: list[str]) -> None:
+    """Stop the run. Never a retry: the model would only change the age it was told about."""
+    if problems:
+        die(adults_only.refusal(problems))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -629,6 +636,7 @@ def main() -> None:
     if args.direction:
         notes_file.write_text(args.direction.strip() + "\n", encoding="utf-8")
     direction = notes_file.read_text(encoding="utf-8").strip() if notes_file.is_file() else ""
+    stop_unless_adults(adults_only.source_problems(story, direction, title))
     supplied = supplied_files(folder)
     settings = settings_block(title, args.aspect_ratio, args.language, supplied, direction)
     # Parts are only reused for exactly this story and these settings.
@@ -648,6 +656,7 @@ def main() -> None:
         log("bible: already written, reusing")
     else:
         def accept_bible(data: dict):
+            stop_unless_adults(adults_only.plan_problems(data))
             data.setdefault("plates", [])
             if args.language:
                 data["dialogue_language"] = args.language
@@ -660,6 +669,8 @@ def main() -> None:
         bible = {"fingerprint": fingerprint, "seed": secrets.randbelow(2 ** 63),
                  **{k: bible[k] for k in ("dialogue_language", "master", "characters", "plates")}}
         write_part(parts / "bible.json", bible)
+
+    stop_unless_adults(adults_only.plan_problems(bible))  # also covers a reused bible
 
     # --- part 2: the story structure (scenes -> beats) -------------------------
     structure_file = parts / "structure.json"
@@ -738,6 +749,7 @@ def main() -> None:
                 normalize_clips(new, len(clips) + 1, scene_no, beat_no, text)
             except (KeyError, TypeError, ValueError, AttributeError):
                 pass  # structurally broken: check() reports what is missing
+            stop_unless_adults(adults_only.plan_problems(assemble(bible, clips + new, title, args.aspect_ratio)))
             return new, check(assemble(bible, clips + new, title, args.aspect_ratio), folder)
 
         new = planner.write(what, clip_system,
@@ -749,6 +761,7 @@ def main() -> None:
 
     # --- combine ----------------------------------------------------------------
     plan = assemble(bible, clips, title, args.aspect_ratio)
+    stop_unless_adults(adults_only.plan_problems(plan))
     problems = check(plan, folder)
     if problems:
         die("the combined plan has problems:\n  - " + "\n  - ".join(problems))

@@ -25,6 +25,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import adults_only
 import config
 import llm
 
@@ -59,6 +60,9 @@ Other requests: use render_status for progress ("=== batch end (exit 0) ===" in 
 the film is ready); to redo part of a film use start_render with from_clip; list_stories \
 shows what exists. To change how an existing film is shot, call write_plan on its story \
 folder with the new direction and overwrite=true, then start_render with from_clip=1.
+
+A REFUSED (adults-only rule) result is final: report it and stop. Never retry it, and never \
+change a character's age or the wording to get past it.
 
 If a tool fails, read its error. Re-run only when the error says a retry can help (for \
 example the render was interrupted: start_render resumes and keeps finished work; a write_plan \
@@ -190,7 +194,11 @@ def tool_check_plan(story: str) -> str:
 
 def tool_start_render(story: str, from_clip: int | None = None,
                       regenerate_images: bool = False) -> str:
-    cmd = ["bash", HERE / "render_batch.sh", story_dir(story)]
+    folder = story_dir(story)
+    problems = adults_only.folder_problems(folder)
+    if problems:
+        return "exit 1\n" + adults_only.refusal(problems)
+    cmd = ["bash", HERE / "render_batch.sh", folder]
     if from_clip is not None:
         cmd += ["--from", from_clip]
     if regenerate_images:
