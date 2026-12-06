@@ -1,8 +1,16 @@
 # secrets and machine-specific settings (copy .env.example to .env)
 .env
+.env.bak-*
 
-# generated per-story output: plans, images, clips, films, logs
-stories/
+# per-machine state: saved settings (API keys), GPU lock, caches
+data/
 
+# generated per-project output: plans, images, clips, films, logs
+projects/
+
+.venv/
 __pycache__/
 *.pyc
+.pytest_cache/
+.playwright-mcp/
+.render-batch.lock

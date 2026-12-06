@@ -1,0 +1,3758 @@
+{
+ "ComfyMathExpression": {
+  "input": {
+   "required": {
+    "expression": [
+     "STRING",
+     {
+      "default": "a + b",
+      "multiline": true
+     }
+    ],
+    "values": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "value": [
+          "FLOAT,INT,BOOLEAN",
+          {}
+         ]
+        }
+       },
+       "names": [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j",
+        "k",
+        "l",
+        "m",
+        "n",
+        "o",
+        "p",
+        "q",
+        "r",
+        "s",
+        "t",
+        "u",
+        "v",
+        "w",
+        "x",
+        "y",
+        "z"
+       ],
+       "min": 1
+      }
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "expression",
+    "values"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "FLOAT",
+   "INT",
+   "BOOLEAN"
+  ],
+  "output_is_list": [
+   false,
+   false,
+   false
+  ],
+  "output_name": [
+   "FLOAT",
+   "INT",
+   "BOOL"
+  ],
+  "output_tooltips": [
+   null,
+   null,
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "ComfyMathExpression",
+  "display_name": "Math Expression",
+  "description": "",
+  "python_module": "comfy_extras.nodes_math",
+  "category": "utilities",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "math",
+   "expression",
+   "formula",
+   "calculate",
+   "calculator",
+   "eval"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "BasicScheduler": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {}
+    ],
+    "scheduler": [
+     "COMBO",
+     {
+      "multiselect": false,
+      "options": [
+       "simple",
+       "sgm_uniform",
+       "karras",
+       "exponential",
+       "ddim_uniform",
+       "beta",
+       "normal",
+       "linear_quadratic",
+       "kl_optimal",
+       "bong_tangent",
+       "beta57",
+       "FlowMatchEulerDiscreteScheduler"
+      ]
+     }
+    ],
+    "steps": [
+     "INT",
+     {
+      "default": 20,
+      "min": 1,
+      "max": 10000
+     }
+    ],
+    "denoise": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "scheduler",
+    "steps",
+    "denoise"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "SIGMAS"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "SIGMAS"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "BasicScheduler",
+  "display_name": null,
+  "description": "",
+  "python_module": "comfy_extras.nodes_custom_sampler",
+  "category": "model/sampling/schedulers",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "CLIPLoader": {
+  "input": {
+   "required": {
+    "clip_name": [
+     [
+      "Gemma-4-12B-it-uncensored-heretic - DeepNeuralNerd -LTX 2.5-ComfyUI-bf16.safetensors",
+      "Huihui-Qwen3-4B-abliterated-v2/Huihui-Qwen3-4B-abliterated-v2.safetensors",
+      "MiniMax-H3/qwen3.8_27b_uncensored_w4a8_convrot.safetensors",
+      "MiniMax-H3/qwen3vl_32b_minimax_h3_ultra_uncensored_heretic_int8_convrot.safetensors",
+      "clip-vit-large-patch14/model.safetensors",
+      "clip_l.safetensors",
+      "gemma4-12b-with-proj-ltx-2.5-bf16.safetensors",
+      "gemma_3_12B_it_fp4_mixed.safetensors",
+      "mistral_3_small_flux2_bf16.safetensors",
+      "mistral_3_small_flux2_fp8.safetensors",
+      "qwen3.5_9b_w4a8_gptq.safetensors",
+      "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "qwen3vl_4b_bf16.safetensors",
+      "qwen3vl_4b_fp8_scaled.safetensors",
+      "qwen3vl_8b_bf16.safetensors",
+      "qwen3vl_8b_fp8_scaled.safetensors",
+      "qwen3vl_8b_nvfp4.safetensors",
+      "qwen_2.5_vl_7b_fp8_scaled.safetensors",
+      "qwen_3_4b.safetensors",
+      "qwen_3_4b_fp4_mixed.safetensors",
+      "qwen_3_8b_fp8mixed.safetensors",
+      "t5xxl_fp16.safetensors",
+      "t5xxl_fp8_e4m3fn.safetensors"
+     ]
+    ],
+    "type": [
+     [
+      "stable_diffusion",
+      "stable_cascade",
+      "sd3",
+      "stable_audio",
+      "mochi",
+      "ltxv",
+      "pixart",
+      "cosmos",
+      "lumina2",
+      "wan",
+      "hidream",
+      "chroma",
+      "ace",
+      "omnigen2",
+      "qwen_image",
+      "hunyuan_image",
+      "flux2",
+      "ovis",
+      "longcat_image",
+      "cogvideox",
+      "lens",
+      "pixeldit",
+      "ideogram4",
+      "boogu",
+      "krea2",
+      "joyimage",
+      "mage",
+      "minimax",
+      "yue2",
+      "flux3",
+      "moss_image",
+      "fibo2"
+     ]
+    ]
+   },
+   "optional": {
+    "device": [
+     [
+      "default",
+      "cpu"
+     ],
+     {
+      "advanced": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "clip_name",
+    "type"
+   ],
+   "optional": [
+    "device"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "CLIP"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "CLIP"
+  ],
+  "name": "CLIPLoader",
+  "display_name": "Load CLIP",
+  "description": "Recipes:\nsd: clip-l\nstable cascade: clip-g\nsd3: t5 xxl / clip-g / clip-l\nstable audio: t5 base\nmochi: t5 xxl\ncogvideox: t5 xxl (226-token padding)\ncosmos: old t5 xxl\nlumina2: gemma 2 2B\nwan: umt5 xxl\nhidream: llama-3.1 (Recommend) or t5\nomnigen2: qwen vl 2.5 3B\njoyimage: qwen3-vl 8B\nlens: gpt-oss-20b\npixeldit: gemma 2 2B elm\nminimax: MiniMax H3 Qwen3-VL or Music3 Qwen/RVQ\nflux3: qwen3-vl 4B\nfibo2: qwen3-vl 4B",
+  "python_module": "nodes",
+  "category": "model/loaders",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "MiniMaxH3ReferenceToVideo": {
+  "input": {
+   "required": {
+    "clip": [
+     "CLIP",
+     {}
+    ],
+    "prompt": [
+     "STRING",
+     {
+      "multiline": true,
+      "dynamicPrompts": true
+     }
+    ],
+    "width": [
+     "INT",
+     {
+      "default": 1344,
+      "min": 32,
+      "max": 16384,
+      "step": 32
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 768,
+      "min": 32,
+      "max": 16384,
+      "step": 32
+     }
+    ],
+    "length": [
+     "INT",
+     {
+      "tooltip": "Frame count at 24 fps, (124 = ~5s, trained range is ~124-362)",
+      "default": 124,
+      "min": 5,
+      "max": 3600,
+      "step": 17
+     }
+    ],
+    "ref_image_size": [
+     "COMBO",
+     {
+      "tooltip": "Reference image sizing. 'match' scales each ref (down only, keeping aspect) to the generation's pixel area; 'max' uses the reference pipeline's 2048px short edge for best identity fidelity. Reference tokens ride through every sampling step, so 'max' can be several times slower.",
+      "default": "match",
+      "multiselect": false,
+      "options": [
+       "match",
+       "max"
+      ]
+     }
+    ]
+   },
+   "optional": {
+    "vae": [
+     "VAE",
+     {
+      "tooltip": "Video VAE. Without it reference images/videos only condition the text encoder."
+     }
+    ],
+    "audio_vae": [
+     "VAE",
+     {
+      "tooltip": "Audio VAE. Without it reference audio only conditions the text encoder."
+     }
+    ],
+    "ref_images": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "ref_image": [
+          "IMAGE",
+          {
+           "tooltip": "Reference image (downscaled to 2048 short edge if larger, never upscaled)"
+          }
+         ]
+        }
+       },
+       "prefix": "ref_image_",
+       "min": 0,
+       "max": 9
+      }
+     }
+    ],
+    "ref_videos": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "ref_video": [
+          "IMAGE",
+          {
+           "tooltip": "Reference video frames at 24 fps (2-15s)"
+          }
+         ]
+        }
+       },
+       "prefix": "ref_video_",
+       "min": 0,
+       "max": 3
+      }
+     }
+    ],
+    "ref_video_audios": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "ref_video_audio": [
+          "AUDIO",
+          {
+           "tooltip": "Soundtrack of the same-numbered reference video"
+          }
+         ]
+        }
+       },
+       "prefix": "ref_video_audio_",
+       "min": 0,
+       "max": 3
+      }
+     }
+    ],
+    "ref_audios": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "template": {
+       "input": {
+        "required": {
+         "ref_audio": [
+          "AUDIO",
+          {
+           "tooltip": "Standalone reference audio"
+          }
+         ]
+        }
+       },
+       "prefix": "ref_audio_",
+       "min": 0,
+       "max": 3
+      }
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "clip",
+    "prompt",
+    "width",
+    "height",
+    "length",
+    "ref_image_size"
+   ],
+   "optional": [
+    "vae",
+    "audio_vae",
+    "ref_images",
+    "ref_videos",
+    "ref_video_audios",
+    "ref_audios"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "CONDITIONING",
+   "LATENT"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "positive",
+   "LATENT"
+  ],
+  "output_tooltips": [
+   null,
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "MiniMaxH3ReferenceToVideo",
+  "display_name": "MiniMax H3 Reference to Video",
+  "description": "<Picture i> / <Video k> / <Audio j> reference conditioning for MiniMax H3. Use the same tags when prompting.",
+  "python_module": "comfy_extras.nodes_minimax_h3",
+  "category": "model/conditioning/minimax",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "SamplerCustomAdvanced": {
+  "input": {
+   "required": {
+    "noise": [
+     "NOISE",
+     {}
+    ],
+    "guider": [
+     "GUIDER",
+     {}
+    ],
+    "sampler": [
+     "SAMPLER",
+     {}
+    ],
+    "sigmas": [
+     "SIGMAS",
+     {}
+    ],
+    "latent_image": [
+     "LATENT",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "noise",
+    "guider",
+    "sampler",
+    "sigmas",
+    "latent_image"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT",
+   "LATENT"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "output",
+   "denoised_output"
+  ],
+  "output_tooltips": [
+   null,
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "SamplerCustomAdvanced",
+  "display_name": null,
+  "description": "",
+  "python_module": "comfy_extras.nodes_custom_sampler",
+  "category": "model/sampling/custom",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "PrimitiveBoolean": {
+  "input": {
+   "required": {
+    "value": [
+     "BOOLEAN",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "value"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "BOOLEAN"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "BOOLEAN"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "PrimitiveBoolean",
+  "display_name": "Boolean",
+  "description": "",
+  "python_module": "comfy_extras.nodes_primitive",
+  "category": "utilities/primitive",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "RandomNoise": {
+  "input": {
+   "required": {
+    "noise_seed": [
+     "INT",
+     {
+      "default": 0,
+      "min": 0,
+      "max": 18446744073709551615,
+      "control_after_generate": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "noise_seed"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "NOISE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "NOISE"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "RandomNoise",
+  "display_name": null,
+  "description": "",
+  "python_module": "comfy_extras.nodes_custom_sampler",
+  "category": "model/sampling/noise",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "VAEDecodeAudio": {
+  "input": {
+   "required": {
+    "samples": [
+     "LATENT",
+     {}
+    ],
+    "vae": [
+     "VAE",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "samples",
+    "vae"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "AUDIO"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "AUDIO"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "VAEDecodeAudio",
+  "display_name": "VAE Decode Audio",
+  "description": "",
+  "python_module": "comfy_extras.nodes_audio",
+  "category": "model/latent",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "latent to audio"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "ComfySwitchNode": {
+  "input": {
+   "required": {
+    "switch": [
+     "BOOLEAN",
+     {}
+    ]
+   },
+   "optional": {
+    "on_false": [
+     "COMFY_MATCHTYPE_V3",
+     {
+      "lazy": true,
+      "template": {
+       "template_id": "switch",
+       "allowed_types": "*"
+      }
+     }
+    ],
+    "on_true": [
+     "COMFY_MATCHTYPE_V3",
+     {
+      "lazy": true,
+      "template": {
+       "template_id": "switch",
+       "allowed_types": "*"
+      }
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "switch"
+   ],
+   "optional": [
+    "on_false",
+    "on_true"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "COMFY_MATCHTYPE_V3"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "output"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": [
+   "switch"
+  ],
+  "name": "ComfySwitchNode",
+  "display_name": "If/Else Switch",
+  "description": "",
+  "python_module": "comfy_extras.nodes_logic",
+  "category": "utilities/logic",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": true,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "if",
+   "then",
+   "switch",
+   "conditional",
+   "branch"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "ModelPreviewOverrideKJ": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {
+      "tooltip": "Model to attach the preview override to."
+     }
+    ],
+    "max_resolution": [
+     "INT",
+     {
+      "tooltip": "Max preview side in pixels for the live widget. 0 = full sampler resolution (no downscale).",
+      "default": 1024,
+      "min": 0,
+      "max": 8192,
+      "step": 8
+     }
+    ],
+    "jpeg_quality": [
+     "INT",
+     {
+      "tooltip": "JPEG quality for the live preview transport.",
+      "default": 80,
+      "min": 30,
+      "max": 100,
+      "step": 1
+     }
+    ],
+    "suppress_default_preview": [
+     "BOOLEAN",
+     {
+      "tooltip": "Suppress the standard sampler-node preview overlay while sampling, so only this node's frame updates. Progress bar still advances normally.",
+      "default": true
+     }
+    ],
+    "preview_frames": [
+     "INT",
+     {
+      "tooltip": "Frames to sample from each video step's latent for animated preview. 1 = single frame (current behavior, fastest). >1 = animated WebP playing back at preview_fps. Only applies to video models (5D latents); ignored for image models.",
+      "default": 1,
+      "min": 1,
+      "max": 1024,
+      "step": 1
+     }
+    ],
+    "preview_fps": [
+     "INT",
+     {
+      "tooltip": "Playback FPS for the animated WebP preview. Ignored when preview_frames=1.",
+      "default": 12,
+      "min": 1,
+      "max": 60,
+      "step": 1
+     }
+    ]
+   },
+   "optional": {
+    "vae": [
+     "VAE",
+     {
+      "tooltip": "Optional LTX VAE for true-RGB previews. TAEHV-LTX = fast tiny decode (VAE pinned to GPU). Any other LTX VAE = full-quality decode via vae.decode() \u2014 MUCH slower per step."
+     }
+    ],
+    "tiny_vae": [
+     "COMBO",
+     {
+      "tooltip": "Tiny VAE decoder from models/vae_approx for true-RGB previews. Overrides Latent2RGB and the 'vae' input.",
+      "default": "none",
+      "multiselect": false,
+      "options": [
+       "none",
+       "taeh3.safetensors"
+      ]
+     }
+    ]
+   },
+   "hidden": {
+    "unique_id": [
+     "UNIQUE_ID"
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "max_resolution",
+    "jpeg_quality",
+    "suppress_default_preview",
+    "preview_frames",
+    "preview_fps"
+   ],
+   "optional": [
+    "vae",
+    "tiny_vae"
+   ],
+   "hidden": [
+    "unique_id"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "output_tooltips": [
+   "Model with preview override attached."
+  ],
+  "output_matchtypes": null,
+  "name": "ModelPreviewOverrideKJ",
+  "display_name": "Model Preview Override",
+  "description": "Adds a dedicated live-preview frame on this node, with overridable max resolution. Default ComfyUI preview caps at 512px; this node sends its own preview straight to a DOM widget on the node so pixel-space models (Chroma Radiance, ZImage, HiDream-O1, \u2026) can be previewed at full sampler resolution.",
+  "python_module": "custom_nodes.comfyui-workflow-encrypt",
+  "category": "KJNodes/sampling",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": true,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "KSamplerSelect": {
+  "input": {
+   "required": {
+    "sampler_name": [
+     "COMBO",
+     {
+      "multiselect": false,
+      "options": [
+       "euler",
+       "euler_cfg_pp",
+       "euler_ancestral",
+       "euler_ancestral_cfg_pp",
+       "heun",
+       "heunpp2",
+       "exp_heun_2_x0",
+       "exp_heun_2_x0_sde",
+       "dpm_2",
+       "dpm_2_ancestral",
+       "lms",
+       "dpm_fast",
+       "dpm_adaptive",
+       "dpmpp_2s_ancestral",
+       "dpmpp_2s_ancestral_cfg_pp",
+       "dpmpp_sde",
+       "dpmpp_sde_gpu",
+       "dpmpp_2m",
+       "dpmpp_2m_cfg_pp",
+       "dpmpp_2m_sde",
+       "dpmpp_2m_sde_gpu",
+       "dpmpp_2m_sde_heun",
+       "dpmpp_2m_sde_heun_gpu",
+       "dpmpp_3m_sde",
+       "dpmpp_3m_sde_gpu",
+       "ddpm",
+       "lcm",
+       "ipndm",
+       "ipndm_v",
+       "deis",
+       "cfgpp_ud10_ab",
+       "res_multistep",
+       "res_multistep_cfg_pp",
+       "res_multistep_ancestral",
+       "res_multistep_ancestral_cfg_pp",
+       "gradient_estimation",
+       "gradient_estimation_cfg_pp",
+       "er_sde",
+       "seeds_2",
+       "seeds_3",
+       "sa_solver",
+       "sa_solver_pece",
+       "ddim",
+       "uni_pc",
+       "uni_pc_bh2",
+       "legacy_rk",
+       "rk",
+       "rk_beta",
+       "deis_3m_ode",
+       "deis_2m_ode",
+       "deis_3m",
+       "deis_2m",
+       "res_6s_ode",
+       "res_5s_ode",
+       "res_3s_ode",
+       "res_2s_ode",
+       "res_3m_ode",
+       "res_2m_ode",
+       "res_6s",
+       "res_5s",
+       "res_3s",
+       "res_2s",
+       "res_3m",
+       "res_2m",
+       "euler_dy",
+       "euler_smea_dy",
+       "euler_negative",
+       "euler_dy_negative",
+       "sample_Kohaku_LoNyu_Yog"
+      ]
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "sampler_name"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "SAMPLER"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "SAMPLER"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "KSamplerSelect",
+  "display_name": null,
+  "description": "",
+  "python_module": "comfy_extras.nodes_custom_sampler",
+  "category": "model/sampling/samplers",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "CustomCombo": {
+  "input": {
+   "required": {
+    "choice": [
+     "COMBO",
+     {
+      "multiselect": false,
+      "options": []
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "choice"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "STRING",
+   "INT"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "STRING",
+   "INDEX"
+  ],
+  "output_tooltips": [
+   null,
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "CustomCombo",
+  "display_name": "Custom Combo",
+  "description": "",
+  "python_module": "comfy_extras.nodes_logic",
+  "category": "utilities",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": true,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "KSampler": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {
+      "tooltip": "The model used for denoising the input latent."
+     }
+    ],
+    "seed": [
+     "INT",
+     {
+      "default": 0,
+      "min": 0,
+      "max": 18446744073709551615,
+      "control_after_generate": true,
+      "tooltip": "The random seed used for creating the noise."
+     }
+    ],
+    "steps": [
+     "INT",
+     {
+      "default": 20,
+      "min": 1,
+      "max": 10000,
+      "tooltip": "The number of steps used in the denoising process."
+     }
+    ],
+    "cfg": [
+     "FLOAT",
+     {
+      "default": 8.0,
+      "min": 0.0,
+      "max": 100.0,
+      "step": 0.1,
+      "round": 0.01,
+      "tooltip": "The Classifier-Free Guidance scale balances creativity and adherence to the prompt. Higher values result in images more closely matching the prompt however too high values will negatively impact quality."
+     }
+    ],
+    "sampler_name": [
+     [
+      "euler",
+      "euler_cfg_pp",
+      "euler_ancestral",
+      "euler_ancestral_cfg_pp",
+      "heun",
+      "heunpp2",
+      "exp_heun_2_x0",
+      "exp_heun_2_x0_sde",
+      "dpm_2",
+      "dpm_2_ancestral",
+      "lms",
+      "dpm_fast",
+      "dpm_adaptive",
+      "dpmpp_2s_ancestral",
+      "dpmpp_2s_ancestral_cfg_pp",
+      "dpmpp_sde",
+      "dpmpp_sde_gpu",
+      "dpmpp_2m",
+      "dpmpp_2m_cfg_pp",
+      "dpmpp_2m_sde",
+      "dpmpp_2m_sde_gpu",
+      "dpmpp_2m_sde_heun",
+      "dpmpp_2m_sde_heun_gpu",
+      "dpmpp_3m_sde",
+      "dpmpp_3m_sde_gpu",
+      "ddpm",
+      "lcm",
+      "ipndm",
+      "ipndm_v",
+      "deis",
+      "cfgpp_ud10_ab",
+      "res_multistep",
+      "res_multistep_cfg_pp",
+      "res_multistep_ancestral",
+      "res_multistep_ancestral_cfg_pp",
+      "gradient_estimation",
+      "gradient_estimation_cfg_pp",
+      "er_sde",
+      "seeds_2",
+      "seeds_3",
+      "sa_solver",
+      "sa_solver_pece",
+      "ddim",
+      "uni_pc",
+      "uni_pc_bh2",
+      "legacy_rk",
+      "rk",
+      "rk_beta",
+      "deis_3m_ode",
+      "deis_2m_ode",
+      "deis_3m",
+      "deis_2m",
+      "res_6s_ode",
+      "res_5s_ode",
+      "res_3s_ode",
+      "res_2s_ode",
+      "res_3m_ode",
+      "res_2m_ode",
+      "res_6s",
+      "res_5s",
+      "res_3s",
+      "res_2s",
+      "res_3m",
+      "res_2m",
+      "euler_dy",
+      "euler_smea_dy",
+      "euler_negative",
+      "euler_dy_negative",
+      "sample_Kohaku_LoNyu_Yog"
+     ],
+     {
+      "tooltip": "The algorithm used when sampling, this can affect the quality, speed, and style of the generated output."
+     }
+    ],
+    "scheduler": [
+     [
+      "simple",
+      "sgm_uniform",
+      "karras",
+      "exponential",
+      "ddim_uniform",
+      "beta",
+      "normal",
+      "linear_quadratic",
+      "kl_optimal",
+      "bong_tangent",
+      "beta57",
+      "FlowMatchEulerDiscreteScheduler"
+     ],
+     {
+      "tooltip": "The scheduler controls how noise is gradually removed to form the image."
+     }
+    ],
+    "positive": [
+     "CONDITIONING",
+     {
+      "tooltip": "The conditioning describing the attributes you want to include in the image."
+     }
+    ],
+    "negative": [
+     "CONDITIONING",
+     {
+      "tooltip": "The conditioning describing the attributes you want to exclude from the image."
+     }
+    ],
+    "latent_image": [
+     "LATENT",
+     {
+      "tooltip": "The latent image to denoise."
+     }
+    ],
+    "denoise": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01,
+      "tooltip": "The amount of denoising applied, lower values will maintain the structure of the initial image allowing for image to image sampling."
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "seed",
+    "steps",
+    "cfg",
+    "sampler_name",
+    "scheduler",
+    "positive",
+    "negative",
+    "latent_image",
+    "denoise"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "LATENT"
+  ],
+  "name": "KSampler",
+  "display_name": "KSampler",
+  "description": "Uses the provided model, positive and negative conditioning to denoise the latent image.",
+  "python_module": "nodes",
+  "category": "model/sampling",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "output_tooltips": [
+   "The denoised latent."
+  ],
+  "search_aliases": [
+   "sampler",
+   "sample",
+   "generate",
+   "denoise",
+   "diffuse",
+   "txt2img",
+   "img2img"
+  ]
+ },
+ "LatentUpscaleModelLoader": {
+  "input": {
+   "required": {
+    "model_name": [
+     "COMBO",
+     {
+      "multiselect": false,
+      "options": [
+       "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+       "ltx-2.5-latent-temporal-upscaler-x2-bf16-1.0.safetensors",
+       "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"
+      ]
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model_name"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT_UPSCALE_MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "LATENT_UPSCALE_MODEL"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "LatentUpscaleModelLoader",
+  "display_name": "Load Latent Upscale Model",
+  "description": "",
+  "python_module": "comfy_extras.nodes_hunyuan",
+  "category": "model/loaders",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "UNETLoader": {
+  "input": {
+   "required": {
+    "unet_name": [
+     [
+      "1xDeJPG_realplksr_otf.pth",
+      "MelBandRoformer_fp16.safetensors",
+      "MiniMax_H3_FL2VA_pruned_nvfp4.safetensors",
+      "MiniMax_H3_Ref2VA_pruned_nvfp4.safetensors",
+      "flux-2-klein-4b.safetensors",
+      "flux-2-klein-9b.safetensors",
+      "flux1-dev.safetensors",
+      "flux1-fill-dev-fp8.safetensors",
+      "flux2-dev-nvfp4-mixed.safetensors",
+      "flux2_dev_fp8mixed.safetensors",
+      "ideogram4_nvfp4_mixed.safetensors",
+      "ideogram4_unconditional_nvfp4_mixed.safetensors",
+      "krea2_raw_bf16.safetensors",
+      "krea2_turbo_bf16.safetensors",
+      "ltx-2.3-22b-distilled_transformer_only_fp8_input_scaled_v3.safetensors",
+      "ltx-2.5-22b-distilled-transformer-bf16.safetensors",
+      "ltx2.5-Stubelius_remix_v1_int8_convrot.safetensors",
+      "minimax_h3_fl2va_bf16.safetensors",
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+      "minimax_h3_image_pruned_bf16.safetensors",
+      "minimax_h3_ref2va_bf16.safetensors",
+      "minimax_h3_ref2va_pruned_fp8_scaled.safetensors",
+      "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "pinkcherry-hybrid-v1.8/PinkCherry_hybrid_v1.8_int8_minimax_h3_pruned.safetensors",
+      "pinkcherry-v1.5/pinkcherry_v1.5_MiniMaxH3_fl2va_int8_pruned.safetensors",
+      "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "qwen_image_2.1_bf16.safetensors",
+      "qwen_image_edit_2511_fp8mixed.safetensors",
+      "trellis_2_bf16.safetensors",
+      "trellis_2_int8_convrot.safetensors",
+      "zImageTurboNSFW_82BF16FP8.safetensors",
+      "zImageTurboNSFW_90.safetensors",
+      "z_image_turbo_bf16_ablit_v2.safetensors"
+     ]
+    ],
+    "weight_dtype": [
+     [
+      "default",
+      "fp8_e4m3fn",
+      "fp8_e4m3fn_fast",
+      "fp8_e5m2"
+     ],
+     {
+      "advanced": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "unet_name",
+    "weight_dtype"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "name": "UNETLoader",
+  "display_name": "Load Diffusion Model",
+  "description": "",
+  "python_module": "nodes",
+  "category": "model/loaders",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "EmptySD3LatentImage": {
+  "input": {
+   "required": {
+    "width": [
+     "INT",
+     {
+      "default": 1024,
+      "min": 16,
+      "max": 16384,
+      "step": 16
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 1024,
+      "min": 16,
+      "max": 16384,
+      "step": 16
+     }
+    ],
+    "batch_size": [
+     "INT",
+     {
+      "default": 1,
+      "min": 1,
+      "max": 4096
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "width",
+    "height",
+    "batch_size"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "LATENT"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "EmptySD3LatentImage",
+  "display_name": null,
+  "description": "",
+  "python_module": "comfy_extras.nodes_sd3",
+  "category": "model/latent/stable diffusion",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "LoraLoaderModelOnly": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL"
+    ],
+    "lora_name": [
+     [
+      "Best_FaceID_CharacterSheet_v1.0_LoRA.safetensors",
+      "Best_FaceID_v1.0_ArcFace_Projector.safetensors",
+      "Best_FaceID_v1.0_LoRA.safetensors",
+      "ComfyCloudModel__MinimaxH3-Loras__minimax_h3_naughty_times.safetensors",
+      "Fused_ablit_Dynamic_LN_V1.safetensors",
+      "KNPV4.1_pre.safetensors",
+      "KNP_V2_copy_copy.safetensors",
+      "KREA2turboNSFW.safetensors",
+      "Kijai__MiniMax-H3_comfy__minimax_h3_fl2v_lightx2v_turbo_4step_v1.0_768p_resized_avg_rank_33_bf16.safetensors",
+      "Krea2_TextFusion_Refusal_Reduction.safetensors",
+      "LTX-2.3-ID-LoRA-TalkVid-3K.safetensors",
+      "LTX-2.5-Licon-MSR-V1.safetensors",
+      "Mystic-XXX-ZIT-V7.safetensors",
+      "NSFW_ZI_V01_r1_Epoch31.safetensors",
+      "NSFW_master_ZIT_000017532.safetensors",
+      "Nsfw Flash.safetensors",
+      "Nsfw Missionnary.safetensors",
+      "Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+      "Qwen-Image-Lightning-4steps-V2.0.safetensors",
+      "SQablit_F2K9B_v1.0.safetensors",
+      "ablit-22-H-e8.safetensors",
+      "bfs_head_v1_flux-klein_9b_step3500_rank128.safetensors",
+      "comfyui_subject_lora16.safetensors",
+      "fal__MiniMax-H3-Realism-People-LoRA__h3-realism-people-t2v-i2v-r2v.safetensors",
+      "flux/Flux20-20v2.safetensors",
+      "flux/klein_snofs_v1_4.safetensors",
+      "h3/natural_face_speech_h3.safetensors",
+      "ideogram4/Realism_Engine_Ideogram_V5.safetensors",
+      "ideogram4/SexGod_Ideogram4_FemaleNudity_v1.safetensors",
+      "ideogram4/ideogram_4_turbotime_v1.safetensors",
+      "ideogram4/mi55ionary_000003000.safetensors",
+      "kissing_30_epochs.safetensors",
+      "klein_snofs_v1_3.safetensors",
+      "krea2/KNP_000003000.safetensors",
+      "krea2/Krea2penetrationbellyb1000step.safetensors",
+      "krea2/kera2_Unlocked_V1.safetensors",
+      "krea2/krea2_style_reference.safetensors",
+      "krea2/penis_size_krea2_v2_loraholic.safetensors",
+      "krea2_identity_edit_v1_1.safetensors",
+      "krea2_identity_edit_v1_2.safetensors",
+      "krea2_identity_edit_v1_2_conv.safetensors",
+      "krea2_realism_conv.safetensors",
+      "krea2_realism_lora.safetensors",
+      "krea2_turboNSFW_conv.safetensors",
+      "krea2_turbo_lora_rank_64_bf16.safetensors",
+      "krea2filterbypass.safetensors",
+      "minimax/AfterMidnight_ref2va_h3_sexytime_rank64-v1.2.safetensors",
+      "minimax/AfterMidnight_ref2va_h3_softer_rank64_v1.safetensors",
+      "minimax/H3_Mis_Insrt_v07.safetensors",
+      "minimax/HMNSFW-AIO-V2.5.safetensors",
+      "minimax/HMNSFW_AIO_V2.safetensors",
+      "minimax/M3_Unlocked_V2.safetensors",
+      "minimax/M3_Unlocked_V3.1_B.safetensors",
+      "minimax/MysticXXX_MMH3-V4.safetensors",
+      "minimax/h3_character_swap_pro4500_1000.safetensors",
+      "minimax/h3_hard_gravy_6stepturbo_r64_v1.0.safetensors",
+      "minimax/minimax_h3_fl2v_turbo_4step_v0.1.safetensors",
+      "minimax/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+      "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+      "minimax/minimax_h3_turbo_v4_step600_ema.safetensors",
+      "minimax/taomate_h3_3step_comfy.safetensors",
+      "minimax/v1.5-fl2va/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors",
+      "minimax_h3_turbo_4step_ema_ckpt500.safetensors",
+      "missionary_pov_v1.2.safetensors",
+      "qwen-image-2.1/NSFW-Qwen-by-TheseAlpacas-V2.safetensors",
+      "qwen-image-2.1/NSFW-Qwen-by-TheseAlpacas-V2_comfyfix.safetensors",
+      "qwen-image-2.1/NSFW20Lora.safetensors",
+      "qwen-image-2.1/Q21_MTPEN_SMALL.safetensors",
+      "qwen-image-2.1/Q21_MTPEN_SMALL_comfyfix.safetensors",
+      "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors",
+      "qwen-image-edit-2511-multiple-angles-lora.safetensors",
+      "qwen_edit/next-scene_lora-v2-3000.safetensors"
+     ]
+    ],
+    "strength_model": [
+     "FLOAT",
+     {
+      "default": 1.0,
+      "min": -100.0,
+      "max": 100.0,
+      "step": 0.01
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "lora_name",
+    "strength_model"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "name": "LoraLoaderModelOnly",
+  "display_name": "Load LoRA",
+  "description": "This LoRAs loader is used to modify the diffusion model, altering the way in which latents are denoised such as applying styles. Multiple LoRA nodes can be linked together.",
+  "python_module": "nodes",
+  "category": "model/loaders",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "output_tooltips": [
+   "The modified diffusion model.",
+   "The modified CLIP model."
+  ],
+  "search_aliases": [
+   "lora",
+   "load lora",
+   "apply lora",
+   "lora loader",
+   "lora model"
+  ],
+  "essentials_category": "Image Generation"
+ },
+ "VAEDecode": {
+  "input": {
+   "required": {
+    "samples": [
+     "LATENT",
+     {
+      "tooltip": "The latent to be decoded."
+     }
+    ],
+    "vae": [
+     "VAE",
+     {
+      "tooltip": "The VAE model used for decoding the latent."
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "samples",
+    "vae"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "IMAGE"
+  ],
+  "name": "VAEDecode",
+  "display_name": "VAE Decode",
+  "description": "Decodes latent images back into pixel space images.",
+  "python_module": "nodes",
+  "category": "model/latent",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "output_tooltips": [
+   "The decoded image."
+  ],
+  "search_aliases": [
+   "decode",
+   "decode latent",
+   "latent to image",
+   "render latent"
+  ]
+ },
+ "CreateVideo": {
+  "input": {
+   "required": {
+    "images": [
+     "IMAGE",
+     {
+      "tooltip": "The images to create a video from."
+     }
+    ],
+    "fps": [
+     "FLOAT",
+     {
+      "default": 30.0,
+      "min": 1.0,
+      "max": 120.0,
+      "step": 1.0
+     }
+    ]
+   },
+   "optional": {
+    "audio": [
+     "AUDIO",
+     {
+      "tooltip": "The audio to add to the video."
+     }
+    ],
+    "bit_depth": [
+     "COMBO",
+     {
+      "tooltip": "Auto uses 8-bit for sRGB and 10-bit for HDR. Explicit 8-bit and 10-bit choices are independent of colorspace.",
+      "default": "auto",
+      "multiselect": false,
+      "options": [
+       "auto",
+       8,
+       10
+      ]
+     }
+    ],
+    "color_space": [
+     "COMBO",
+     {
+      "tooltip": "Colorspace of the input images. HDR selects BT.2020/HLG and HDR PQ selects BT.2020/PQ.",
+      "default": "sRGB",
+      "multiselect": false,
+      "options": [
+       "sRGB",
+       "HDR",
+       "HDR PQ"
+      ]
+     }
+    ],
+    "chroma_subsampling": [
+     "COMBO",
+     {
+      "tooltip": "444 keeps full color resolution, 422 halves horizontal color resolution, and 420 halves both axes. Auto uses the codec default. Unsupported choices use the closest supported mode and print a console warning.",
+      "default": "auto",
+      "multiselect": false,
+      "options": [
+       "auto",
+       "444",
+       "422",
+       "420"
+      ]
+     }
+    ],
+    "codec": [
+     "COMBO",
+     {
+      "tooltip": "Optionally encode the video immediately. None keeps the images in tensor form; Auto uses H.264.",
+      "advanced": true,
+      "default": "none",
+      "multiselect": false,
+      "options": [
+       "none",
+       "auto",
+       "h264",
+       "av1",
+       "prores"
+      ]
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "images",
+    "fps"
+   ],
+   "optional": [
+    "audio",
+    "bit_depth",
+    "color_space",
+    "chroma_subsampling",
+    "codec"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "VIDEO"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "VIDEO"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "CreateVideo",
+  "display_name": "Create Video",
+  "description": "Create a video from images.",
+  "python_module": "comfy_extras.nodes_video",
+  "category": "video",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "images to video"
+  ],
+  "essentials_category": "Video Tools",
+  "has_intermediate_output": false
+ },
+ "VAELoader": {
+  "input": {
+   "required": {
+    "vae_name": [
+     [
+      "Wan2_1_VAE_fp32.safetensors",
+      "ae.safetensors",
+      "ae2.safetensors",
+      "flux2-vae.safetensors",
+      "hunyuan_video_vae_bf16.safetensors",
+      "ltx-2.5-audio-vae-bf16.safetensors",
+      "ltx-2.5-video-vae-bf16.safetensors",
+      "minimax_h3_audio_vae_fp32.safetensors",
+      "minimax_h3_image_vae_fp16.safetensors",
+      "minimax_h3_video_vae_fp16.safetensors",
+      "qwen_image_2.1_vae_bf16.safetensors",
+      "qwen_image_vae.safetensors",
+      "trellis_2_shape_vae_bf16.safetensors",
+      "trellis_2_texture_vae_bf16.safetensors",
+      "vae-ft-mse-840000-ema-pruned.safetensors",
+      "zimage-ae.safetensors",
+      "taeh3.safetensors",
+      "pixel_space"
+     ]
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "vae_name"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "VAE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "VAE"
+  ],
+  "name": "VAELoader",
+  "display_name": "Load VAE",
+  "description": "",
+  "python_module": "nodes",
+  "category": "model/loaders",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "SaveImage": {
+  "input": {
+   "required": {
+    "images": [
+     "IMAGE",
+     {
+      "tooltip": "The images to save."
+     }
+    ],
+    "filename_prefix": [
+     "STRING",
+     {
+      "default": "ComfyUI",
+      "tooltip": "The prefix for the file to save. This may include formatting information such as %date:yyyy-MM-dd% or %Empty Latent Image.width% to include values from nodes."
+     }
+    ]
+   },
+   "hidden": {
+    "prompt": "PROMPT",
+    "extra_pnginfo": "EXTRA_PNGINFO"
+   }
+  },
+  "input_order": {
+   "required": [
+    "images",
+    "filename_prefix"
+   ],
+   "hidden": [
+    "prompt",
+    "extra_pnginfo"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "images"
+  ],
+  "name": "SaveImage",
+  "display_name": "Save Image",
+  "description": "Saves the input images to your ComfyUI output directory.",
+  "python_module": "nodes",
+  "category": "image",
+  "output_node": true,
+  "has_intermediate_output": false,
+  "search_aliases": [
+   "save",
+   "save image",
+   "export image",
+   "output image",
+   "write image",
+   "download"
+  ],
+  "essentials_category": "Basics"
+ },
+ "QwenImage21Cache": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {}
+    ],
+    "device": [
+     "COMBO",
+     {
+      "tooltip": "auto uses spare VRAM, then RAM. cpu (RAM) is prefetched behind compute and costs little speed. off recomputes the prefix every step, which is slower but is the one way to rule the cache out.",
+      "default": "auto",
+      "multiselect": false,
+      "options": [
+       "auto",
+       "gpu",
+       "cpu",
+       "off"
+      ]
+     }
+    ],
+    "dtype": [
+     "COMBO",
+     {
+      "tooltip": "Storage precision. default is lossless. int8 halves the cache at about bf16 accuracy, int4 quarters it but roughly doubles the per-step error.",
+      "default": "default",
+      "multiselect": false,
+      "options": [
+       "default",
+       "int8",
+       "int4"
+      ]
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "device",
+    "dtype"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "MODEL"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "MODEL"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "QwenImage21Cache",
+  "display_name": "Qwen Image 2.1 Cache",
+  "description": "Allows setting the KV cache device and quantization, by default the model uses the auto -option. Quantization potentially speeds up edit workflows when memory starved ",
+  "python_module": "comfy_extras.nodes_qwen",
+  "category": "model/conditioning/qwen image",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": true,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "VAEEncode": {
+  "input": {
+   "required": {
+    "pixels": [
+     "IMAGE"
+    ],
+    "vae": [
+     "VAE"
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "pixels",
+    "vae"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "LATENT"
+  ],
+  "name": "VAEEncode",
+  "display_name": "VAE Encode",
+  "description": "",
+  "python_module": "nodes",
+  "category": "model/latent",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": [
+   "encode",
+   "encode image",
+   "image to latent"
+  ]
+ },
+ "SaveVideo": {
+  "input": {
+   "required": {
+    "video": [
+     "VIDEO",
+     {
+      "tooltip": "The video to save."
+     }
+    ],
+    "filename_prefix": [
+     "STRING",
+     {
+      "tooltip": "The prefix for the file to save. This may include formatting information such as %date:yyyy-MM-dd% or %Empty Latent Image.width% to include values from nodes.",
+      "default": "video/ComfyUI",
+      "multiline": false
+     }
+    ],
+    "format": [
+     "COMFY_DYNAMICCOMBO_V3",
+     {
+      "tooltip": "Auto uses MOV for ProRes, WebM for AV1, and MP4 otherwise.",
+      "options": [
+       {
+        "key": "auto",
+        "inputs": {
+         "required": {
+          "codec": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "h264",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 18.0,
+                        "min": 0.0,
+                        "max": 51.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "key": "av1",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 24.0,
+                        "min": 0.0,
+                        "max": 63.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "key": "prores",
+              "inputs": {
+               "required": {}
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "mp4",
+        "inputs": {
+         "required": {
+          "codec": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "h264",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 18.0,
+                        "min": 0.0,
+                        "max": 51.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "key": "av1",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 24.0,
+                        "min": 0.0,
+                        "max": 63.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "mkv",
+        "inputs": {
+         "required": {
+          "codec": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "h264",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 18.0,
+                        "min": 0.0,
+                        "max": 51.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "key": "av1",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 24.0,
+                        "min": 0.0,
+                        "max": 63.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             },
+             {
+              "key": "prores",
+              "inputs": {
+               "required": {}
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "webm",
+        "inputs": {
+         "required": {
+          "codec": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "av1",
+              "inputs": {
+               "required": {},
+               "optional": {
+                "encoding": [
+                 "COMFY_DYNAMICCOMBO_V3",
+                 {
+                  "display_name": "encoding mode",
+                  "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+                  "options": [
+                   {
+                    "key": "auto",
+                    "inputs": {
+                     "required": {}
+                    }
+                   },
+                   {
+                    "key": "re-encode",
+                    "inputs": {
+                     "required": {
+                      "crf": [
+                       "FLOAT",
+                       {
+                        "tooltip": "Lower values produce higher quality and larger files.",
+                        "default": 24.0,
+                        "min": 0.0,
+                        "max": 63.0,
+                        "step": 1.0
+                       }
+                      ]
+                     }
+                    }
+                   }
+                  ]
+                 }
+                ]
+               }
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "mov",
+        "inputs": {
+         "required": {
+          "codec": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+            "options": [
+             {
+              "key": "prores",
+              "inputs": {
+               "required": {}
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "optional": {
+    "codec": [
+     "COMFY_DYNAMICCOMBO_V3",
+     {
+      "tooltip": "The output video codec. Auto preserves a compatible source stream. H.264 and AV1 re-encoding support SDR, HDR (HLG), and HDR PQ.",
+      "hidden": true,
+      "options": [
+       {
+        "key": "auto",
+        "inputs": {
+         "required": {}
+        }
+       },
+       {
+        "key": "h264",
+        "inputs": {
+         "required": {},
+         "optional": {
+          "encoding": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "display_name": "encoding mode",
+            "tooltip": "Automatic preserves compatible H.264 streams. Re-encode applies custom encoding options.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "re-encode",
+              "inputs": {
+               "required": {
+                "crf": [
+                 "FLOAT",
+                 {
+                  "tooltip": "Lower values produce higher quality and larger files.",
+                  "default": 18.0,
+                  "min": 0.0,
+                  "max": 51.0,
+                  "step": 1.0
+                 }
+                ]
+               }
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "av1",
+        "inputs": {
+         "required": {},
+         "optional": {
+          "encoding": [
+           "COMFY_DYNAMICCOMBO_V3",
+           {
+            "display_name": "encoding mode",
+            "tooltip": "Automatic preserves compatible AV1 streams. Re-encode applies custom encoding options.",
+            "options": [
+             {
+              "key": "auto",
+              "inputs": {
+               "required": {}
+              }
+             },
+             {
+              "key": "re-encode",
+              "inputs": {
+               "required": {
+                "crf": [
+                 "FLOAT",
+                 {
+                  "tooltip": "Lower values produce higher quality and larger files.",
+                  "default": 24.0,
+                  "min": 0.0,
+                  "max": 63.0,
+                  "step": 1.0
+                 }
+                ]
+               }
+              }
+             }
+            ]
+           }
+          ]
+         }
+        }
+       },
+       {
+        "key": "prores",
+        "inputs": {
+         "required": {}
+        }
+       }
+      ]
+     }
+    ]
+   },
+   "hidden": {
+    "prompt": [
+     "PROMPT"
+    ],
+    "extra_pnginfo": [
+     "EXTRA_PNGINFO"
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "video",
+    "filename_prefix",
+    "format"
+   ],
+   "optional": [
+    "codec"
+   ],
+   "hidden": [
+    "prompt",
+    "extra_pnginfo"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "VIDEO"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "video"
+  ],
+  "output_tooltips": [
+   "The input video, unchanged."
+  ],
+  "output_matchtypes": null,
+  "name": "SaveVideo",
+  "display_name": "Save Video",
+  "description": "Saves the input videos to your ComfyUI output directory.",
+  "python_module": "comfy_extras.nodes_video",
+  "category": "video",
+  "output_node": true,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "export video"
+  ],
+  "essentials_category": "Basics",
+  "has_intermediate_output": false
+ },
+ "LoadImage": {
+  "input": {
+   "required": {
+    "image": [
+     [
+      "akkaa-sex__frames_clip_001_end.png",
+      "akkaa-sex__frames_clip_001_start.png",
+      "akkaa-sex__frames_clip_002_end.png",
+      "akkaa-sex__frames_clip_003_end.png",
+      "akkaa-sex__frames_clip_004_end.png",
+      "akkaa-sex__frames_clip_005_end.png",
+      "akkaa-sex__frames_clip_006_end.png",
+      "akkaa-sex__frames_clip_007_end.png",
+      "akkaa-sex__frames_clip_008_end.png",
+      "akkaa-sex__frames_clip_009_end.png",
+      "akkaa-sex__refs_house_courtyard.png",
+      "akkaa-sex__refs_house_study_room.png",
+      "akkaa-sex__refs_kizavi_face.png",
+      "akkaa-sex__refs_kumar_face.png",
+      "akkaa-sex__refs_maami_face.png",
+      "akkaa-sex__refs_narrator_face.png",
+      "akkaa__frames_clip_001_end.png",
+      "akkaa__frames_clip_001_start.png",
+      "akkaa__frames_clip_002_end.png",
+      "akkaa__frames_clip_003_end.png",
+      "akkaa__frames_clip_004_end.png",
+      "akkaa__frames_clip_005_end.png",
+      "akkaa__frames_clip_006_end.png",
+      "akkaa__frames_clip_007_end.png",
+      "akkaa__frames_clip_018_end.png",
+      "akkaa__frames_clip_019_end.png",
+      "akkaa__house_courtyard.png",
+      "akkaa__maami_face.png",
+      "akkaa__narrator_face.png",
+      "akkaa__refs_house_courtyard.png",
+      "akkaa__refs_husband_face.png",
+      "akkaa__refs_kizavi_face.png",
+      "akkaa__refs_kumar_face.png",
+      "akkaa__refs_maami_face.png",
+      "akkaa__refs_narrator_face.png",
+      "akkaa__refs_uncle_face.png",
+      "akkaa__test_firstframe.png",
+      "geetha-foreplay__refs_boy_face.png",
+      "geetha-foreplay__refs_geetha_face.png",
+      "geetha-foreplay__refs_room_night.png",
+      "kovakkaara-milagai__frames_clip_001_last.png",
+      "kovakkaara-milagai__frames_clip_002_last.png",
+      "kovakkaara-milagai__frames_clip_003_last.png",
+      "kovakkaara-milagai__frames_clip_004_last.png",
+      "kovakkaara-milagai__frames_clip_005_last.png",
+      "kovakkaara-milagai__frames_clip_006_last.png",
+      "kovakkaara-milagai__refs_milagai.png",
+      "kovakkaara-milagai__refs_paatti.png",
+      "kovakkaara-milagai__refs_palace.png",
+      "kovakkaara-milagai__refs_vengayam.png",
+      "oorugaa-bootham__frames_clip_001_last.png",
+      "oorugaa-bootham__frames_clip_002_last.png",
+      "oorugaa-bootham__frames_clip_003_last.png",
+      "oorugaa-bootham__frames_clip_004_last.png",
+      "oorugaa-bootham__frames_clip_005_last.png",
+      "oorugaa-bootham__frames_clip_006_last.png",
+      "oorugaa-bootham__refs_bootham.png",
+      "oorugaa-bootham__refs_kavi.png",
+      "oorugaa-bootham__refs_terrace.png",
+      "oru-vaai-kaakka__frames_clip_001_last.png",
+      "oru-vaai-kaakka__frames_clip_002_last.png",
+      "oru-vaai-kaakka__frames_clip_003_last.png",
+      "oru-vaai-kaakka__frames_clip_004_last.png",
+      "oru-vaai-kaakka__frames_clip_005_last.png",
+      "oru-vaai-kaakka__frames_clip_006_last.png",
+      "oru-vaai-kaakka__refs_kaakka.png",
+      "oru-vaai-kaakka__refs_paatti.png",
+      "oru-vaai-kaakka__refs_thenu.png",
+      "oru-vaai-kaakka__refs_veedu.png",
+      "oru-vaai-kaakka__refs_yaanai.png",
+      "ref2i_00d30c87.png",
+      "ref2i_00f0e076.png",
+      "ref2i_01825621.png",
+      "ref2i_0284b7e1.png",
+      "ref2i_02ab6351.png",
+      "ref2i_0315aef6.png",
+      "ref2i_0336a0d1.png",
+      "ref2i_03f6e669.png",
+      "ref2i_040c555b.png",
+      "ref2i_0431e18f.png",
+      "ref2i_0480eb6b.png",
+      "ref2i_0579e5ce.png",
+      "ref2i_05fc1e90.png",
+      "ref2i_09b8d654.png",
+      "ref2i_0a967790.png",
+      "ref2i_0afa4d30.png",
+      "ref2i_0b7345c8.png",
+      "ref2i_0d2a8824.png",
+      "ref2i_0d48a92e.png",
+      "ref2i_0d4c95c8.png",
+      "ref2i_0db9a08d.png",
+      "ref2i_0dfac602.png",
+      "ref2i_0e5e4c7c.png",
+      "ref2i_0e75aedd.png",
+      "ref2i_0f40ab83.png",
+      "ref2i_1073077f.png",
+      "ref2i_10b76db9.png",
+      "ref2i_11344903.png",
+      "ref2i_1162c7e4.png",
+      "ref2i_11d64f77.png",
+      "ref2i_155ed1d3.png",
+      "ref2i_1606ae0b.png",
+      "ref2i_1614dad0.png",
+      "ref2i_18d87b7c.png",
+      "ref2i_19fb7f8a.png",
+      "ref2i_1bfe73d9.png",
+      "ref2i_1c344084.png",
+      "ref2i_1d4c540f.png",
+      "ref2i_1dd2ed88.png",
+      "ref2i_1dfbe588.png",
+      "ref2i_1e3feed4.png",
+      "ref2i_1f558567.png",
+      "ref2i_1f5985c5.png",
+      "ref2i_1fe1ae02.png",
+      "ref2i_210d1808.png",
+      "ref2i_21171f78.png",
+      "ref2i_21c490c5.png",
+      "ref2i_2231d5c4.png",
+      "ref2i_22f75b39.png",
+      "ref2i_22f805c2.png",
+      "ref2i_23eba69e.png",
+      "ref2i_25f3382e.png",
+      "ref2i_261d5ed6.png",
+      "ref2i_2795cf42.png",
+      "ref2i_28c4fd98.png",
+      "ref2i_2a04ac1e.png",
+      "ref2i_2b0d14f7.png",
+      "ref2i_2beee3f2.png",
+      "ref2i_2c61d1c7.png",
+      "ref2i_2d7e680b.png",
+      "ref2i_2ded95a0.png",
+      "ref2i_2df05d06.png",
+      "ref2i_2ea3cabe.png",
+      "ref2i_2f686ab2.png",
+      "ref2i_2f998441.png",
+      "ref2i_2fd6331b.png",
+      "ref2i_3031b23f.png",
+      "ref2i_30425636.png",
+      "ref2i_30f37d54.png",
+      "ref2i_31926e9f.png",
+      "ref2i_31b6c478.png",
+      "ref2i_329c9df1.png",
+      "ref2i_32c479a8.png",
+      "ref2i_33bc0ff6.png",
+      "ref2i_34153dd0.png",
+      "ref2i_35ac7c03.png",
+      "ref2i_367d2f1f.png",
+      "ref2i_38274c2e.png",
+      "ref2i_38c093c9.png",
+      "ref2i_390a3b45.png",
+      "ref2i_3933e6c8.png",
+      "ref2i_3949283f.png",
+      "ref2i_39cfd7ba.png",
+      "ref2i_3b927bec.png",
+      "ref2i_3baf86d1.png",
+      "ref2i_3bf53d6f.png",
+      "ref2i_3c78c0b7.png",
+      "ref2i_3cacd7e7.png",
+      "ref2i_3d77b63f.png",
+      "ref2i_404659ef.png",
+      "ref2i_4059d25f.png",
+      "ref2i_422218b0.png",
+      "ref2i_429417b5.png",
+      "ref2i_42c9a1eb.png",
+      "ref2i_430f37ea.png",
+      "ref2i_4418594f.png",
+      "ref2i_44f88e1e.png",
+      "ref2i_455983e9.png",
+      "ref2i_46297ef6.png",
+      "ref2i_4797a1a6.png",
+      "ref2i_47b3471d.png",
+      "ref2i_48b5d88e.png",
+      "ref2i_4938c7c8.png",
+      "ref2i_4a0af049.png",
+      "ref2i_4a18c395.png",
+      "ref2i_4c2a2e6a.png",
+      "ref2i_4c433c72.png",
+      "ref2i_4c94392e.png",
+      "ref2i_4d6dbdc7.png",
+      "ref2i_4d70f042.png",
+      "ref2i_4df0cf27.png",
+      "ref2i_4e88e827.png",
+      "ref2i_4fbe471f.png",
+      "ref2i_50558be5.png",
+      "ref2i_514593fe.png",
+      "ref2i_5162aae6.png",
+      "ref2i_51f5c3b8.png",
+      "ref2i_553c7719.png",
+      "ref2i_55f5657c.png",
+      "ref2i_568c1501.png",
+      "ref2i_56cc8646.png",
+      "ref2i_5753b9a1.png",
+      "ref2i_57a68be3.png",
+      "ref2i_5912ca87.png",
+      "ref2i_5af14866.png",
+      "ref2i_5ba2cbff.png",
+      "ref2i_5c3f38d3.png",
+      "ref2i_5c49b3e1.png",
+      "ref2i_5ccf044d.png",
+      "ref2i_5e386192.png",
+      "ref2i_5e7b1f53.png",
+      "ref2i_5f5f6a64.png",
+      "ref2i_5fc2b91b.png",
+      "ref2i_61269cdd.png",
+      "ref2i_623163ec.png",
+      "ref2i_63b85d58.png",
+      "ref2i_65754d16.png",
+      "ref2i_6580ec10.png",
+      "ref2i_65bc8da9.png",
+      "ref2i_666187d9.png",
+      "ref2i_6687d42c.png",
+      "ref2i_66de4b6f.png",
+      "ref2i_671f595d.png",
+      "ref2i_675a81db.png",
+      "ref2i_695d6878.png",
+      "ref2i_698ea1c2.png",
+      "ref2i_69e1ac1c.png",
+      "ref2i_6b41282c.png",
+      "ref2i_6baa7154.png",
+      "ref2i_6bd57284.png",
+      "ref2i_6bd997c6.png",
+      "ref2i_6d88c7b7.png",
+      "ref2i_6d8c3635.png",
+      "ref2i_6dce402f.png",
+      "ref2i_6e0216e9.png",
+      "ref2i_6ee9ab90.png",
+      "ref2i_70806f9f.png",
+      "ref2i_71afb4ac.png",
+      "ref2i_71e1c842.png",
+      "ref2i_721b77fb.png",
+      "ref2i_732b4788.png",
+      "ref2i_73394031.png",
+      "ref2i_75556307.png",
+      "ref2i_75add382.png",
+      "ref2i_762e1099.png",
+      "ref2i_78099fe1.png",
+      "ref2i_784cf7ea.png",
+      "ref2i_78786e7b.png",
+      "ref2i_78fa4ca8.png",
+      "ref2i_791c7eb9.png",
+      "ref2i_79831f1c.png",
+      "ref2i_79c81183.png",
+      "ref2i_7a0f4da3.png",
+      "ref2i_7ada57dd.png",
+      "ref2i_7c3e4329.png",
+      "ref2i_7cf17d02.png",
+      "ref2i_7d6eaf36.png",
+      "ref2i_7dd4ece8.png",
+      "ref2i_7de97b52.png",
+      "ref2i_7e4e2c59.png",
+      "ref2i_7efd1ca1.png",
+      "ref2i_8022ccf3.png",
+      "ref2i_8162ef1f.png",
+      "ref2i_819f2509.png",
+      "ref2i_81c39fa0.png",
+      "ref2i_82f5e07b.png",
+      "ref2i_8400bbe8.png",
+      "ref2i_845ef868.png",
+      "ref2i_848b8b57.png",
+      "ref2i_85665d6c.png",
+      "ref2i_856aabd7.png",
+      "ref2i_862f4cf1.png",
+      "ref2i_86aff35f.png",
+      "ref2i_880a6563.png",
+      "ref2i_881f1cc5.png",
+      "ref2i_88abc3ec.png",
+      "ref2i_88accaec.png",
+      "ref2i_88d13dba.png",
+      "ref2i_896d4acc.png",
+      "ref2i_89762522.png",
+      "ref2i_8adf0764.png",
+      "ref2i_8b25a0f3.png",
+      "ref2i_8b3ca897.png",
+      "ref2i_8bbdbb64.png",
+      "ref2i_8bd1a024.png",
+      "ref2i_8d0304c7.png",
+      "ref2i_8e7d948d.png",
+      "ref2i_8eadb10a.png",
+      "ref2i_8eb78941.png",
+      "ref2i_8eeaa704.png",
+      "ref2i_8f26d222.png",
+      "ref2i_8f36ce8d.png",
+      "ref2i_91d43bb5.png",
+      "ref2i_9292b131.png",
+      "ref2i_92bd0438.png",
+      "ref2i_93dbcd4a.png",
+      "ref2i_94500429.png",
+      "ref2i_947aa248.png",
+      "ref2i_9517dadf.png",
+      "ref2i_95c756f6.png",
+      "ref2i_9606a717.png",
+      "ref2i_9611d37a.png",
+      "ref2i_9619d33e.png",
+      "ref2i_963b9c27.png",
+      "ref2i_964c5408.png",
+      "ref2i_98ad35d6.png",
+      "ref2i_9906fe79.png",
+      "ref2i_9947fa23.png",
+      "ref2i_9ad4b904.png",
+      "ref2i_9b17071f.png",
+      "ref2i_9b70bb52.png",
+      "ref2i_9bef3810.png",
+      "ref2i_a0077236.png",
+      "ref2i_a02709cd.png",
+      "ref2i_a161c387.png",
+      "ref2i_a25e1807.png",
+      "ref2i_a30f976f.png",
+      "ref2i_a31cd3cb.png",
+      "ref2i_a34e43d5.png",
+      "ref2i_a4a358a9.png",
+      "ref2i_a4e90f48.png",
+      "ref2i_a56d2c7b.png",
+      "ref2i_a5c4850d.png",
+      "ref2i_a5fda56f.png",
+      "ref2i_a87b7bac.png",
+      "ref2i_a8a0f093.png",
+      "ref2i_a93c4be2.png",
+      "ref2i_a9e3fe02.png",
+      "ref2i_aa262ad9.png",
+      "ref2i_aa7a7e06.png",
+      "ref2i_ab527244.png",
+      "ref2i_ab87be72.png",
+      "ref2i_abfade0b.png",
+      "ref2i_add613a0.png",
+      "ref2i_ade4f01d.png",
+      "ref2i_af953196.png",
+      "ref2i_b149c9dc.png",
+      "ref2i_b1e3a515.png",
+      "ref2i_b22642a0.png",
+      "ref2i_b28435c7.png",
+      "ref2i_b4040674.png",
+      "ref2i_b484c664.png",
+      "ref2i_b511f8b9.png",
+      "ref2i_b5851411.png",
+      "ref2i_b81e138d.png",
+      "ref2i_b90d2c24.png",
+      "ref2i_b978558d.png",
+      "ref2i_bb1a72cb.png",
+      "ref2i_bbb8016e.png",
+      "ref2i_bbef5cee.png",
+      "ref2i_bc21a35d.png",
+      "ref2i_bc42628f.png",
+      "ref2i_bcc1b623.png",
+      "ref2i_bd8d114f.png",
+      "ref2i_bdac31d2.png",
+      "ref2i_bdace4b8.png",
+      "ref2i_bdc6e4fd.png",
+      "ref2i_bf6b7569.png",
+      "ref2i_c0edeeb9.png",
+      "ref2i_c1c355ab.png",
+      "ref2i_c2347072.png",
+      "ref2i_c235b072.png",
+      "ref2i_c25c452f.png",
+      "ref2i_c37c6020.png",
+      "ref2i_c522f454.png",
+      "ref2i_c6557dfc.png",
+      "ref2i_c6586a7f.png",
+      "ref2i_c6dc8b07.png",
+      "ref2i_c7639163.png",
+      "ref2i_c7759161.png",
+      "ref2i_c78f036d.png",
+      "ref2i_c7d2f8f8.png",
+      "ref2i_c7f19024.png",
+      "ref2i_c9786fb6.png",
+      "ref2i_caa60376.png",
+      "ref2i_cc10660e.png",
+      "ref2i_cc58f940.png",
+      "ref2i_ccaf5b22.png",
+      "ref2i_cccff833.png",
+      "ref2i_ccfa29ac.png",
+      "ref2i_cd11ffa4.png",
+      "ref2i_cdb1356d.png",
+      "ref2i_ce42246f.png",
+      "ref2i_ce551aff.png",
+      "ref2i_cefec2e0.png",
+      "ref2i_cf46684d.png",
+      "ref2i_d049c9ea.png",
+      "ref2i_d06a96de.png",
+      "ref2i_d0cd2ac1.png",
+      "ref2i_d145a914.png",
+      "ref2i_d1d7b17c.png",
+      "ref2i_d319fa55.png",
+      "ref2i_d43f3cc9.png",
+      "ref2i_d5773b11.png",
+      "ref2i_d5f71535.png",
+      "ref2i_d6266a07.png",
+      "ref2i_d629d133.png",
+      "ref2i_d6361dec.png",
+      "ref2i_d6906e10.png",
+      "ref2i_d77baea4.png",
+      "ref2i_d7c91418.png",
+      "ref2i_d8225ab8.png",
+      "ref2i_d83fbc98.png",
+      "ref2i_d854f3ca.png",
+      "ref2i_d894dd33.png",
+      "ref2i_d8e7004c.png",
+      "ref2i_d908044c.png",
+      "ref2i_d9cc3a96.png",
+      "ref2i_dad40c40.png",
+      "ref2i_db52ad14.png",
+      "ref2i_db9e7ec5.png",
+      "ref2i_ddbf35b0.png",
+      "ref2i_de5543c5.png",
+      "ref2i_dec45270.png",
+      "ref2i_ded84998.png",
+      "ref2i_df167d85.png",
+      "ref2i_e085bbe7.png",
+      "ref2i_e193aa60.png",
+      "ref2i_e204b8f2.png",
+      "ref2i_e2649df4.png",
+      "ref2i_e2d10c3e.png",
+      "ref2i_e30c3d91.png",
+      "ref2i_e36caf65.png",
+      "ref2i_e56c20e8.png",
+      "ref2i_e5b3cafe.png",
+      "ref2i_e5def58f.png",
+      "ref2i_e684d162.png",
+      "ref2i_e713dbcd.png",
+      "ref2i_e7938ac2.png",
+      "ref2i_e7fcdb34.png",
+      "ref2i_e8cc19db.png",
+      "ref2i_e8f8945a.png",
+      "ref2i_ea72ae69.png",
+      "ref2i_eace2270.png",
+      "ref2i_ebdbb5ef.png",
+      "ref2i_ec96283f.png",
+      "ref2i_ecc5044f.png",
+      "ref2i_ee7a5af0.png",
+      "ref2i_f05138d9.png",
+      "ref2i_f0bae408.png",
+      "ref2i_f1ee2f67.png",
+      "ref2i_f21e259b.png",
+      "ref2i_f2aa674a.png",
+      "ref2i_f2d46535.png",
+      "ref2i_f33527f7.png",
+      "ref2i_f3662fb7.png",
+      "ref2i_f47c0d2e.png",
+      "ref2i_f52e18a1.png",
+      "ref2i_f5c91191.png",
+      "ref2i_f69c7db9.png",
+      "ref2i_f783302a.png",
+      "ref2i_f8e787f5.png",
+      "ref2i_f8eb2cc6.png",
+      "ref2i_f8ec2a95.png",
+      "ref2i_f9bcb226.png",
+      "ref2i_fa0d7639.png",
+      "ref2i_fa48eb4b.png",
+      "ref2i_fb7bd2a5.png",
+      "ref2i_fbf9b66f.png",
+      "ref2i_fc6da146.png",
+      "ref2i_fc8d37e2.png",
+      "ref2i_fcb7ffbf.png",
+      "ref2i_fcec0799.png",
+      "ref2i_fd37ecad.png",
+      "ref2i_ff017a0e.png",
+      "ref2i_ffffdfe6.png",
+      "thairiya-nizhal__frames_clip_001_last.png",
+      "thairiya-nizhal__frames_clip_002_last.png",
+      "thairiya-nizhal__frames_clip_003_last.png",
+      "thairiya-nizhal__frames_clip_004_last.png",
+      "thairiya-nizhal__frames_clip_005_last.png",
+      "thairiya-nizhal__frames_clip_006_last.png",
+      "thairiya-nizhal__refs_jothi.png",
+      "thairiya-nizhal__refs_nizhal.png",
+      "thairiya-nizhal__refs_roja.png",
+      "thairiya-nizhal__refs_stage.png",
+      "thairiya-nizhal__refs_wall.png",
+      "vaathu-padagu-potti__frames_clip_001_last.png",
+      "vaathu-padagu-potti__frames_clip_002_last.png",
+      "vaathu-padagu-potti__frames_clip_003_last.png",
+      "vaathu-padagu-potti__frames_clip_004_last.png",
+      "vaathu-padagu-potti__frames_clip_005_last.png",
+      "vaathu-padagu-potti__frames_clip_006_last.png",
+      "vaathu-padagu-potti__frames_clip_007_last.png",
+      "vaathu-padagu-potti__refs_chinni.png",
+      "vaathu-padagu-potti__refs_kothi.png",
+      "vaathu-padagu-potti__refs_mottu.png",
+      "vaathu-padagu-potti__refs_pond.png",
+      "vrgdg_placeholder_i2i.png"
+     ],
+     {
+      "image_upload": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "image"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE",
+   "MASK"
+  ],
+  "output_is_list": [
+   false,
+   false
+  ],
+  "output_name": [
+   "IMAGE",
+   "MASK"
+  ],
+  "name": "LoadImage",
+  "display_name": "Load Image",
+  "description": "",
+  "python_module": "nodes",
+  "category": "image",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": [
+   "load image",
+   "open image",
+   "import image",
+   "image input",
+   "upload image",
+   "read image",
+   "image loader"
+  ],
+  "essentials_category": "Basics"
+ },
+ "PrimitiveFloat": {
+  "input": {
+   "required": {
+    "value": [
+     "FLOAT",
+     {
+      "min": -9223372036854775807,
+      "max": 9223372036854775807,
+      "step": 0.1
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "value"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "FLOAT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "FLOAT"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "PrimitiveFloat",
+  "display_name": "Float",
+  "description": "",
+  "python_module": "comfy_extras.nodes_primitive",
+  "category": "utilities/primitive",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "EmptyImage": {
+  "input": {
+   "required": {
+    "width": [
+     "INT",
+     {
+      "default": 512,
+      "min": 1,
+      "max": 16384,
+      "step": 1
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 512,
+      "min": 1,
+      "max": 16384,
+      "step": 1
+     }
+    ],
+    "batch_size": [
+     "INT",
+     {
+      "default": 1,
+      "min": 1,
+      "max": 4096
+     }
+    ],
+    "color": [
+     "INT",
+     {
+      "default": 0,
+      "min": 0,
+      "max": 16777215,
+      "step": 1,
+      "display": "color"
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "width",
+    "height",
+    "batch_size",
+    "color"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "IMAGE"
+  ],
+  "name": "EmptyImage",
+  "display_name": "Empty Image",
+  "description": "",
+  "python_module": "nodes",
+  "category": "image",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": []
+ },
+ "TextEncodeQwenImage21": {
+  "input": {
+   "required": {
+    "clip": [
+     "CLIP",
+     {}
+    ],
+    "prompt": [
+     "STRING",
+     {
+      "multiline": true,
+      "dynamicPrompts": true
+     }
+    ],
+    "negative_prompt": [
+     "STRING",
+     {
+      "multiline": true,
+      "dynamicPrompts": true
+     }
+    ],
+    "resolution": [
+     "INT",
+     {
+      "tooltip": "Reference images are resized to about resolution x resolution pixels, at multiples of 32, preserving aspect ratio. 0 keeps each reference at its own size, rounded to a multiple of 32. ",
+      "default": 1024,
+      "min": 0,
+      "max": 4096,
+      "step": 32
+     }
+    ],
+    "images": [
+     "COMFY_AUTOGROW_V3",
+     {
+      "tooltip": "Reference images, seen by the text encoder and spliced into the sequence as VAE latents.",
+      "template": {
+       "input": {
+        "required": {
+         "image": [
+          "IMAGE",
+          {}
+         ]
+        }
+       },
+       "names": [
+        "image_1",
+        "image_2",
+        "image_3",
+        "image_4",
+        "image_5",
+        "image_6",
+        "image_7",
+        "image_8",
+        "image_9",
+        "image_10",
+        "image_11",
+        "image_12",
+        "image_13",
+        "image_14",
+        "image_15",
+        "image_16"
+       ],
+       "min": 0
+      }
+     }
+    ]
+   },
+   "optional": {
+    "vae": [
+     "VAE",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "clip",
+    "prompt",
+    "negative_prompt",
+    "resolution",
+    "images"
+   ],
+   "optional": [
+    "vae"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "CONDITIONING",
+   "CONDITIONING",
+   "LATENT"
+  ],
+  "output_is_list": [
+   false,
+   false,
+   false
+  ],
+  "output_name": [
+   "positive",
+   "negative",
+   "latent"
+  ],
+  "output_tooltips": [
+   null,
+   null,
+   "Empty latent on the first reference image's size, to match with sampling as any other size shifts the edit."
+  ],
+  "output_matchtypes": null,
+  "name": "TextEncodeQwenImage21",
+  "display_name": "Text Encode Qwen Image 2.1",
+  "description": "",
+  "python_module": "comfy_extras.nodes_qwen",
+  "category": "model/conditioning/qwen image",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "PrimitiveStringMultiline": {
+  "input": {
+   "required": {
+    "value": [
+     "STRING",
+     {
+      "multiline": true
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "value"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "STRING"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "STRING"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "PrimitiveStringMultiline",
+  "display_name": "Text (Multiline)",
+  "description": "",
+  "python_module": "comfy_extras.nodes_primitive",
+  "category": "utilities/primitive",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "text",
+   "string",
+   "text box",
+   "prompt"
+  ],
+  "essentials_category": "Basics",
+  "has_intermediate_output": false
+ },
+ "BasicGuider": {
+  "input": {
+   "required": {
+    "model": [
+     "MODEL",
+     {}
+    ],
+    "conditioning": [
+     "CONDITIONING",
+     {}
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "conditioning"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "GUIDER"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "GUIDER"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "BasicGuider",
+  "display_name": "Basic Guider",
+  "description": "",
+  "python_module": "comfy_extras.nodes_custom_sampler",
+  "category": "model/sampling/guiders",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "MiniMaxH3LatentUpscaleWithModel": {
+  "input": {
+   "required": {
+    "model": [
+     "LATENT_UPSCALE_MODEL",
+     {}
+    ],
+    "samples": [
+     "LATENT",
+     {}
+    ],
+    "width": [
+     "INT",
+     {
+      "default": 2560,
+      "min": 32,
+      "max": 16384,
+      "step": 32
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 1440,
+      "min": 32,
+      "max": 16384,
+      "step": 32
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "model",
+    "samples",
+    "width",
+    "height"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "LATENT"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "LATENT"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "MiniMaxH3LatentUpscaleWithModel",
+  "display_name": "MiniMax H3 Latent Upscale With Model",
+  "description": "Resizes the video of a MiniMax H3 latent with a latent upscale model; audio passes through unchanged.",
+  "python_module": "comfy_extras.nodes_minimax_h3",
+  "category": "model/latent/minimax",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "MiniMaxH3AddGuide": {
+  "input": {
+   "required": {
+    "positive": [
+     "CONDITIONING",
+     {}
+    ],
+    "latent": [
+     "LATENT",
+     {}
+    ],
+    "frame_idx": [
+     "INT",
+     {
+      "tooltip": "Frame index to anchor the image or the clip's first frame at. Negative values are counted from the end of the video.",
+      "default": 0,
+      "min": -9999,
+      "max": 9999
+     }
+    ]
+   },
+   "optional": {
+    "vae": [
+     "VAE",
+     {
+      "tooltip": "Video VAE, needed when an image is connected."
+     }
+    ],
+    "audio_vae": [
+     "VAE",
+     {
+      "tooltip": "Audio VAE, needed when an audio is connected."
+     }
+    ],
+    "image": [
+     "IMAGE",
+     {
+      "tooltip": "Image or video frames to anchor. Multi-frame batches are anchored as a clip and cropped down to the model's valid clip lengths: 5, 22, 39... (17k + 5) frames. Batches shorter than 5 frames use only the first image."
+     }
+    ],
+    "audio": [
+     "AUDIO",
+     {
+      "tooltip": "Soundtrack to anchor starting at the same frame index, cropped to the video's remaining duration."
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "positive",
+    "latent",
+    "frame_idx"
+   ],
+   "optional": [
+    "vae",
+    "audio_vae",
+    "image",
+    "audio"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "CONDITIONING"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "positive"
+  ],
+  "output_tooltips": [
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "MiniMaxH3AddGuide",
+  "display_name": "Add Guide for MiniMax H3",
+  "description": "Anchor an image, a short clip, audio, or a clip with its soundtrack at any frame of a MiniMax H3 video. Chain several nodes to anchor several frames.",
+  "python_module": "comfy_extras.nodes_minimax_h3",
+  "category": "model/conditioning/minimax",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": null,
+  "essentials_category": null,
+  "has_intermediate_output": false
+ },
+ "ImageScale": {
+  "input": {
+   "required": {
+    "image": [
+     "IMAGE"
+    ],
+    "upscale_method": [
+     [
+      "nearest-exact",
+      "bilinear",
+      "area",
+      "bicubic",
+      "lanczos"
+     ]
+    ],
+    "width": [
+     "INT",
+     {
+      "default": 512,
+      "min": 0,
+      "max": 16384,
+      "step": 1
+     }
+    ],
+    "height": [
+     "INT",
+     {
+      "default": 512,
+      "min": 0,
+      "max": 16384,
+      "step": 1
+     }
+    ],
+    "crop": [
+     [
+      "disabled",
+      "center"
+     ]
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "image",
+    "upscale_method",
+    "width",
+    "height",
+    "crop"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE"
+  ],
+  "output_is_list": [
+   false
+  ],
+  "output_name": [
+   "IMAGE"
+  ],
+  "name": "ImageScale",
+  "display_name": "Upscale Image",
+  "description": "",
+  "python_module": "nodes",
+  "category": "image/upscaling",
+  "output_node": false,
+  "has_intermediate_output": false,
+  "search_aliases": [
+   "resize",
+   "resize image",
+   "scale image",
+   "image resize",
+   "zoom",
+   "zoom in",
+   "change size"
+  ],
+  "essentials_category": "Image Tools"
+ },
+ "GetVideoComponents": {
+  "input": {
+   "required": {
+    "video": [
+     "VIDEO",
+     {
+      "tooltip": "The video to extract components from."
+     }
+    ]
+   }
+  },
+  "input_order": {
+   "required": [
+    "video"
+   ]
+  },
+  "is_input_list": false,
+  "output": [
+   "IMAGE",
+   "AUDIO",
+   "FLOAT",
+   "COMBO",
+   "COMBO"
+  ],
+  "output_is_list": [
+   false,
+   false,
+   false,
+   false,
+   false
+  ],
+  "output_name": [
+   "images",
+   "audio",
+   "fps",
+   "bit_depth",
+   "color_space"
+  ],
+  "output_tooltips": [
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  "output_matchtypes": null,
+  "name": "GetVideoComponents",
+  "display_name": "Get Video Components",
+  "description": "Extracts video frames, audio, frame rate, bit depth, and color space.",
+  "python_module": "comfy_extras.nodes_video",
+  "category": "video",
+  "output_node": false,
+  "deprecated": false,
+  "experimental": false,
+  "dev_only": false,
+  "api_node": false,
+  "price_badge": null,
+  "search_aliases": [
+   "extract frames",
+   "split video",
+   "video to images",
+   "demux"
+  ],
+  "essentials_category": null,
+  "has_intermediate_output": false
+ }
+}

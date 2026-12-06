@@ -1,0 +1,932 @@
+/* Movie Maker dashboard — vanilla JS, no build step. */
+"use strict";
+
+// ================================================================================ basics
+const $ = (s, r = document) => r.querySelector(s);
+// append() skips null/false/undefined and flattens arrays, so optional parts can be written inline
+const _append = Element.prototype.append;
+Element.prototype.append = function (...kids) { return _append.apply(this, kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false)); };
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k === "style" && typeof v === "object") { for (const [sk, sv] of Object.entries(v)) { if (sk.startsWith("--")) el.style.setProperty(sk, sv); else el.style[sk] = sv; } }
+    else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (k === "html") el.innerHTML = v;
+    else if (k in el && k !== "list" && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat(Infinity)) {
+    if (k === null || k === undefined || k === false) continue;
+    el.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  }
+  return el;
+}
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function fmtTime(s) { if (!isFinite(s)) return "–"; s = Math.max(0, s); const m = Math.floor(s / 60), r = Math.round(s % 60); return m ? `${m}m ${r}s` : `${r}s`; }
+function fmtTC(s, fps = 24) { s = Math.max(0, s || 0); const m = Math.floor(s / 60), sec = Math.floor(s % 60), f = Math.floor((s % 1) * fps + 1e-6); return `${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}:${String(f).padStart(2, "0")}`; }
+function ago(t) { if (!t) return ""; const d = Date.now() / 1000 - t; if (d < 60) return "just now"; if (d < 3600) return `${Math.floor(d / 60)} min ago`; if (d < 86400) return `${Math.floor(d / 3600)} h ago`; return new Date(t * 1000).toLocaleDateString(); }
+const short = (n) => String(n || "").split("/").pop().replace(/\.safetensors$/, "");
+
+// ================================================================================ api
+const API = {
+  token: localStorage.getItem("mmToken") || "",
+  async req(method, url, body, form) {
+    const opt = { method, headers: {} };
+    if (this.token) opt.headers["x-token"] = this.token;
+    if (form) opt.body = form;
+    else if (body !== undefined) { opt.headers["content-type"] = "application/json"; opt.body = JSON.stringify(body); }
+    const r = await fetch(url, opt);
+    if (r.status === 401) { askToken(); throw new Error("access token required"); }
+    const text = await r.text();
+    let data; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!r.ok) throw new Error((data && data.detail) ? (typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail)) : `HTTP ${r.status}`);
+    return data;
+  },
+  get(u) { return this.req("GET", u); }, post(u, b) { return this.req("POST", u, b ?? {}); },
+  put(u, b) { return this.req("PUT", u, b); }, patch(u, b) { return this.req("PATCH", u, b); }, del(u) { return this.req("DELETE", u); },
+  upload(u, file) { const f = new FormData(); f.append("file", file); return this.req("POST", u, undefined, f); },
+  file(pid, path) { return `/api/projects/${pid}/file?path=${encodeURIComponent(path)}${this.token ? "&token=" + encodeURIComponent(this.token) : ""}`; },
+};
+function askToken() {
+  if ($(".modal-back")) return;
+  const inp = h("input", { type: "password", placeholder: "access token" });
+  modal("Access token", h("div", { class: "col" }, h("p", { class: "muted" }, "This dashboard asks for its access token (Settings → Dashboard)."), inp),
+    [["Save", () => { API.token = inp.value.trim(); localStorage.setItem("mmToken", API.token); location.reload(); }, "primary"]]);
+}
+
+// ================================================================================ ui helpers
+function toast(msg, kind = "") {
+  const t = h("div", { class: `toast ${kind}` }, msg);
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 9000 : 4500);
+}
+async function act(fn, ok) {
+  try { const r = await fn(); if (ok) toast(ok, "ok"); return r; } catch (e) { toast(e.message, "err"); throw e; }
+}
+function modal(title, body, buttons = [], wide = false) {
+  const back = h("div", { class: "modal-back" });
+  const close = () => back.remove();
+  const foot = h("div", { class: "foot" }, h("button", { class: "ghost", onclick: close }, "Cancel"),
+    buttons.map(([label, fn, cls]) => h("button", { class: cls || "", onclick: async () => { try { if ((await fn()) !== false) close(); } catch (e) { toast(e.message, "err"); } } }, label)));
+  back.append(h("div", { class: `modal ${wide ? "wide" : ""}` }, h("h2", {}, title), body, foot));
+  back.addEventListener("mousedown", (e) => { if (e.target === back) close(); });
+  $("#modal-root").append(back);
+  return close;
+}
+function confirmBox(title, text, okLabel = "Continue") {
+  return new Promise((res) => {
+    const close = modal(title, h("div", { class: "muted", style: { whiteSpace: "pre-wrap" } }, text), [[okLabel, () => res(true), "primary"]]);
+    $(".modal-back:last-child .ghost").addEventListener("click", () => res(false));
+  });
+}
+function lightbox(src, video) {
+  const back = h("div", { class: "modal-back lightbox", onclick: () => back.remove() },
+    video ? h("video", { src, controls: true, autoplay: true }) : h("img", { src }));
+  $("#modal-root").append(back);
+}
+function field(label, input, hint) { return h("label", { class: "f" }, label, input, hint ? h("span", { class: "hint" }, hint) : null); }
+function sel(options, value, onchange, attrs = {}) {
+  const s = h("select", attrs, options.map((o) => { const [v, l] = Array.isArray(o) ? o : [o, o]; return h("option", { value: v }, l); }));
+  s.value = value ?? ""; if (onchange) s.addEventListener("change", () => onchange(s.value)); return s;
+}
+function modelSel(list, value, onchange) {
+  const opts = [...(list || [])]; if (value && !opts.includes(value)) opts.unshift(value);
+  const s = sel(opts.map((o) => [o, o + (list && !list.includes(o) ? "  (missing!)" : "")]), value, onchange);
+  return s;
+}
+function num(value, onchange, attrs = {}) { const i = h("input", { type: "number", value: value ?? "", ...attrs }); i.addEventListener("change", () => onchange(i.value === "" ? null : Number(i.value))); return i; }
+function txt(value, onchange, attrs = {}) { const i = h("input", { type: "text", value: value ?? "", ...attrs }); i.addEventListener("change", () => onchange(i.value)); return i; }
+function area(value, onchange, attrs = {}) { const i = h("textarea", attrs); i.value = value ?? ""; i.addEventListener("change", () => onchange(i.value)); return i; }
+function chk(label, value, onchange) { const c = h("input", { type: "checkbox", checked: !!value }); c.addEventListener("change", () => onchange(c.checked)); return h("label", { class: "chk" }, c, label); }
+function segmented(options, value, onchange) {
+  const wrap = h("div", { class: "seg" });
+  for (const o of options) { const [v, l] = Array.isArray(o) ? o : [o, o];
+    wrap.append(h("button", { type: "button", class: v === value ? "on" : "", onclick: (e) => { $$("button", wrap).forEach((b) => b.classList.remove("on")); e.currentTarget.classList.add("on"); onchange(v); } }, l)); }
+  return wrap;
+}
+const STATUS = { idle: ["Idle", ""], queued: ["Queued", "info"], running: ["Running", "acc"], paused: ["Paused", "warn"], waiting_approval: ["Needs your approval", "acc"],
+  done: ["Done", "ok"], error: ["Error", "err"], refused: ["Refused", "err"], cancelled: ["Cancelled", "warn"] };
+function statusBadge(st) { const [l, c] = STATUS[st?.status] || [st?.status || "?", ""]; return h("span", { class: `badge ${c}` }, st?.status === "running" ? h("span", { class: "dot run" }) : null, l); }
+function ratingBadge(r, reasons) {
+  if (!r) return h("span", { class: "badge" }, "rating: after planning");
+  return h("span", { class: `badge ${r === "adult" ? "warn" : "ok"}`, title: (reasons || []).join("\n") || "every character is 18+" }, r === "adult" ? "Adult" : "All ages");
+}
+
+// ================================================================================ state + events
+const S = { defaults: null, comfy: null, settings: null, listeners: new Set(), status: null };
+function on(fn) { S.listeners.add(fn); return () => S.listeners.delete(fn); }
+let es;
+function connectEvents() {
+  es = new EventSource(`/api/events${API.token ? "?token=" + encodeURIComponent(API.token) : ""}`);
+  es.onmessage = (e) => { const m = JSON.parse(e.data); for (const fn of S.listeners) { try { fn(m); } catch (err) { console.error(err); } } };
+  es.onerror = () => { es.close(); setTimeout(connectEvents, 3000); };
+}
+async function loadDefaults(force) { if (!S.defaults || force) S.defaults = await API.get("/api/defaults"); return S.defaults; }
+async function loadComfy(refresh) { if (!S.comfy || refresh) S.comfy = await API.get(`/api/options/comfy${refresh ? "?refresh=true" : ""}`); return S.comfy; }
+
+// ---- left status box + mini live preview
+async function refreshStatus() {
+  try {
+    const st = await API.get("/api/status"); S.status = st;
+    const m = st.manager || {};
+    const comfy = m.comfyui || "?";
+    const llm = (m.running || []).filter((r) => !String(r.model).includes("cpu")).map((r) => r.model).join(", ");
+    $("#gpu").innerHTML = "";
+    $("#gpu").append(
+      h("div", { class: "row" }, h("span", {}, "ComfyUI"), h("b", {}, h("span", { class: `dot ${comfy === "running" ? "ok" : ""}` }), " ", comfy)),
+      h("div", { class: "row" }, h("span", {}, "GPU LLM"), h("b", {}, llm || "none")),
+      m.render ? h("div", { class: "small", style: { color: "var(--warn)" } }, "busy: ", String(m.render).slice(0, 60)) : null,
+      h("div", { class: "row" }, h("span", {}, "Queue"), h("b", {}, st.current ? `${st.current}${st.queue.length ? " +" + st.queue.length : ""}` : (st.queue.length ? st.queue.join(", ") : "empty"))),
+      m.ok === false ? h("div", { class: "small", style: { color: "var(--err)" } }, "llm-manager unreachable") : null,
+      ...resourceRows(st.resources));
+    if (window.dockPick) window.dockPick();
+  } catch { /* shown by toasts elsewhere */ }
+}
+function resourceRows(r) {
+  if (!r) return [];
+  const disk = (r.disks || []).reduce((a, d) => (a && a.free_gb <= d.free_gb ? a : d), null);
+  const ram = r.ram || {};
+  const bad = (v, min) => v != null && v < min;
+  const row = (label, text, warn) => h("div", { class: "row", title: warn ? "below the limit in Settings → Agent: new jobs wait" : "" },
+    h("span", {}, label), h("b", { style: warn ? { color: "var(--err)" } : {} }, text));
+  return [
+    disk ? row("Disk free", `${disk.free_gb} GB`, bad(disk.free_gb, r.min_free_disk_gb)) : null,
+    ram.available != null ? row("RAM free", `${ram.available} / ${ram.total} GB`, bad(ram.available, r.min_free_ram_gb)) : null,
+    (r.low || []).length ? h("div", { class: "small", style: { color: "var(--err)" } }, "Low resources: renders are paused until there is room") : null];
+}
+const live = { job: {}, preview: {} };
+on((m) => {
+  if (m.kind === "job" || m.kind === "progress") { if (m.data.job) live.job[m.project] = m.data.job; else { delete live.job[m.project]; delete live.preview[m.project]; } renderMini(); }
+  if (m.kind === "preview") { live.preview[m.project] = m.data; renderMini(); }
+  if (m.kind === "state") refreshStatus();
+});
+function previewEl(p, cls) {
+  if (!p) return h("div", { class: "faint small", style: { padding: "30px" } }, "waiting for the first preview…");
+  const src = `data:${p.mime};base64,${p.b64}`;
+  if (p.mime === "video/mp4") return h("video", { src, autoplay: true, loop: true, muted: true, playsinline: true, class: cls || "" });
+  return h("img", { src, class: cls || "" });
+}
+function renderMini() {
+  const box = $("#mini-live");
+  if (window.dockPick) { box.classList.add("hidden"); return; }      // the progress dock shows it instead
+  const pid = Object.keys(live.job)[0];
+  const onProject = location.hash.startsWith(`#/p/${pid}`);
+  if (!pid || onProject) { box.classList.add("hidden"); return; }
+  const j = live.job[pid];
+  box.classList.remove("hidden");
+  box.innerHTML = "";
+  box.onclick = () => (location.hash = `#/p/${pid}`);
+  box.append(previewEl(live.preview[pid]), h("div", { class: "cap" }, `${pid}: ${j.label || ""} ${j.step != null ? `· ${j.step}/${j.total}` : ""}`));
+}
+
+// ================================================================================ router
+const routes = [];
+function route(re, fn) { routes.push([re, fn]); }
+let cleanup = [];
+async function render() {
+  cleanup.forEach((f) => f()); cleanup = [];
+  const hash = location.hash || "#/";
+  $$("#nav a").forEach((a) => a.classList.toggle("active", hash === a.getAttribute("href") || (a.dataset.nav === "projects" && hash.startsWith("#/p/")) || (a.dataset.nav === "guides" && hash.startsWith("#/guides")) || (a.dataset.nav === "settings" && hash.startsWith("#/settings"))));
+  const main = $("#main"); main.innerHTML = ""; main.scrollTop = 0;
+  for (const [re, fn] of routes) { const m = hash.match(re); if (m) { try { await fn(main, ...m.slice(1)); } catch (e) { main.append(h("div", { class: "notice err" }, e.message)); } renderMini(); return; } }
+  main.append(h("div", { class: "empty" }, "Not found"));
+}
+window.addEventListener("hashchange", render);
+
+// ================================================================================ projects page
+route(/^#\/$/, async (main) => {
+  const head = h("div", { class: "page-head" }, h("h1", {}, "Projects"), h("div", { class: "grow" }), h("a", { href: "#/new" }, h("button", { class: "primary" }, "＋ New film")));
+  const grid = h("div", { class: "proj-grid" });
+  main.append(head, grid);
+  async function load() {
+    const list = await API.get("/api/projects");
+    grid.innerHTML = "";
+    if (!list.length) { main.append(h("div", { class: "empty" }, h("p", {}, "No films yet."), h("a", { href: "#/new" }, h("button", { class: "primary" }, "Make your first film")))); return; }
+    for (const p of list) {
+      const thumb = h("div", { class: "thumb", style: p.thumb ? { backgroundImage: `url("${API.file(p.id, p.thumb)}")` } : {} }, p.thumb ? "" : "▶");
+      grid.append(h("div", { class: "proj", onclick: () => (location.hash = `#/p/${p.id}`) }, thumb,
+        h("div", { class: "body" }, h("div", { class: "title" }, p.title),
+          h("div", { class: "row" }, statusBadge(p.state), ratingBadge(p.rating), h("span", { class: "badge" }, p.orientation || ""),
+            p.queue_position ? h("span", { class: "badge info" }, `#${p.queue_position} in queue`) : null),
+          h("div", { class: "small muted" }, `${p.state.stage || ""} · ${p.state.message || p.state.error || ""}`.slice(0, 110)),
+          h("div", { class: "small faint" }, ago(p.updated)))));
+    }
+  }
+  await load();
+  let t; cleanup.push(on((m) => { if (m.kind === "state") { clearTimeout(t); t = setTimeout(load, 400); } }));
+});
+
+// ================================================================================ render options form
+const RES_LABELS = { "480p": "480p (fast)", "544p": "544p", "768p": "768p (H3 native)", custom: "Custom" };
+function estimate(r, sizes, nShots) {
+  const [w1, h1] = sizes.pass1, [w2, h2] = sizes.final, fr = sizes.shot_frames;
+  let clip = 0.1 * (w1 * h1 * fr / 1e6) * r.pass1_steps + 10;
+  if (r.pass2_enabled) clip += 0.1 * (w2 * h2 * fr / 1e6) * r.pass2_steps * 1.15 + 6;
+  const [kw, kh] = sizes.keyframe;
+  const img = (kw * kh / 1e6) * r.qwen_steps * (r.qwen_cfg > 1 ? 1.0 : 0.55) + 2;
+  return { clip, img, total: nShots * (clip + img * Math.max(1, r.keyframe_candidates)) };
+}
+function renderOptionsForm(r, onChange, opts = {}) {
+  const root = h("div", { class: "col", style: { gap: "14px" } });
+  const comfy = opts.comfy || {};
+  const set = (k, v, rerender) => { r[k] = v; if (k !== "quality") r.quality = "custom"; onChange(r); if (rerender) draw(); else updSummary(); };
+  const summary = h("div", { class: "summary-box" });
+  async function updSummary() {
+    try {
+      const sz = await API.post("/api/sizes", r);
+      const n = Math.max(1, Math.round(r.target_length_s / sz.shot_seconds));
+      const est = estimate(r, sz, n);
+      summary.innerHTML = "";
+      summary.append(
+        h("div", {}, h("b", {}, `${sz.final[0]}×${sz.final[1]}`), h("span", {}, r.pass2_enabled ? `pass 1 ${sz.pass1[0]}×${sz.pass1[1]} → pass 2` : "single pass")),
+        r.output_resize !== "none" ? h("div", {}, h("b", {}, `${sz.output[0]}×${sz.output[1]}`), h("span", {}, "film after resize")) : null,
+        h("div", {}, h("b", {}, `${sz.keyframe[0]}×${sz.keyframe[1]}`), h("span", {}, "keyframes")),
+        h("div", {}, h("b", {}, `${sz.shot_frames} frames`), h("span", {}, `= ${sz.shot_seconds}s per shot (5+17n)`)),
+        h("div", {}, h("b", {}, `≈ ${n} shots`), h("span", {}, `for ${r.target_length_s}s`)),
+        h("div", {}, h("b", {}, `≈ ${fmtTime(est.total)}`), h("span", {}, `GPU time (rough: ${fmtTime(est.clip)}/clip)`)));
+      if (r.pass2_enabled && sz.final[0] * sz.final[1] > 2.2e6 && r.shot_length_s > 8) summary.append(h("span", { class: "badge warn" }, "large pass 2 + long shots: may run out of VRAM"));
+    } catch (e) { summary.textContent = e.message; }
+  }
+  function draw() {
+    root.innerHTML = "";
+    const sizes = S.defaults?.sizes || {};
+    root.append(
+      h("div", { class: "row" }, h("b", {}, "Quality preset"), segmented([["draft", "Draft (fast)"], ["final", "Final"], ["custom", "Custom"]], r.quality || "final", (v) => {
+        if (v !== "custom") Object.assign(r, S.defaults.quality_presets[v]); r.quality = v; onChange(r); draw(); }),
+        h("span", { class: "muted small" }, "A preset fills every field below; change any field afterwards.")),
+      h("div", { class: "card" }, h("h3", {}, "Picture"),
+        h("div", { class: "grid g4" },
+          field("Orientation", segmented([["16:9", "Landscape 16:9"], ["9:16", "Portrait 9:16"], ["custom", "Custom"]], r.orientation, (v) => set("orientation", v, true))),
+          field("Pass-1 resolution", sel(["480p", "544p", "768p", "custom"].map((k) => [k, (RES_LABELS[k] || k) + (sizes[k] ? ` · ${r.orientation === "9:16" ? sizes[k][1] + "×" + sizes[k][0] : sizes[k][0] + "×" + sizes[k][1]}` : "")]), r.pass1_resolution, (v) => set("pass1_resolution", v, true))),
+          (r.orientation === "custom" || r.pass1_resolution === "custom") ? field("Custom width", num(r.custom_width, (v) => set("custom_width", v), { step: 32 }), "snapped to ×32; H3 is trained on the listed sizes") : null,
+          (r.orientation === "custom" || r.pass1_resolution === "custom") ? field("Custom height", num(r.custom_height, (v) => set("custom_height", v), { step: 32 })) : null,
+          field("Final resize", sel([["none", "None"], ["1080p", "1080p"], ["4k", "4K"]], r.output_resize, (v) => set("output_resize", v))))),
+      h("div", { class: "card" }, h("div", { class: "row" }, h("h3", { style: { margin: 0 } }, "Two-pass render"), h("div", { class: "grow" }), chk("Pass 2 on (latent upscale + refine)", r.pass2_enabled, (v) => set("pass2_enabled", v, true))),
+        h("div", { class: "grid g4", style: { marginTop: "10px" } },
+          field("Pass-1 steps", num(r.pass1_steps, (v) => set("pass1_steps", v), { min: 1, max: 60 })),
+          field("Sampler", sel(comfy.samplers || [r.sampler], r.sampler, (v) => set("sampler", v))),
+          field("Scheduler", sel(comfy.schedulers || [r.scheduler], r.scheduler, (v) => set("scheduler", v))),
+          field("Reference size (ref2va)", sel(["match", "max"], r.ref_image_size, (v) => set("ref_image_size", v))),
+          r.pass2_enabled ? field("Upscale factor", sel([[1, "1× (refine only)"], [1.4, "1.4×"], [1.5, "1.5×"], [2, "2×"]], r.pass2_scale, (v) => set("pass2_scale", Number(v)))) : null,
+          r.pass2_enabled ? field("Pass-2 steps", num(r.pass2_steps, (v) => set("pass2_steps", v), { min: 1, max: 20 })) : null,
+          r.pass2_enabled ? field("Pass-2 denoise", num(r.pass2_denoise, (v) => set("pass2_denoise", v), { min: 0.05, max: 1, step: 0.05 }), "0.25 keeps more of pass 1, 0.45 adds detail") : null,
+          r.pass2_enabled ? field("Pass-2 LoRAs", chk("also run pass 1's LoRAs", r.pass2_inherit_loras, (v) => set("pass2_inherit_loras", v))) : null)),
+      h("div", { class: "card" }, h("h3", {}, "Length & shots"),
+        h("div", { class: "grid g4" },
+          field("Target film length (s)", num(r.target_length_s, (v) => set("target_length_s", v), { min: 5 })),
+          field("Usual shot length (s)", num(r.shot_length_s, (v) => set("shot_length_s", v), { min: 1, step: 0.5 }), "snapped to 5+17n frames"),
+          field("Longest shot (s)", num(r.max_shot_length_s, (v) => set("max_shot_length_s", v), { min: 2, step: 0.5 })),
+          field("Clip mode", sel([["auto", "Hybrid: i2va, fl2va when continuous"], ["i2va", "i2va for every shot"], ["fl2va", "fl2va for every shot"], ["ref2va", "ref2va (refs, no keyframe)"], ["t2va", "t2va (prompt only)"]], r.clip_mode, (v) => set("clip_mode", v))),
+          field("Seeds", sel([["fixed", "Fixed (a redo matches)"], ["random", "Random"]], r.seed_mode, (v) => set("seed_mode", v))),
+          field("Base seed", num(r.base_seed, (v) => set("base_seed", v))))),
+      h("div", { class: "card" }, h("h3", {}, "Keyframes (Qwen Image 2.1)"),
+        h("div", { class: "grid g4" },
+          field("Keyframe size", sel([["auto", "Auto (~1 MP, film aspect)"], ["pass1", "Same as pass 1"], ["final", "Same as final"], ["custom", "Custom"]], r.keyframe_size, (v) => set("keyframe_size", v, true))),
+          r.keyframe_size === "custom" ? field("Width", num(r.keyframe_width, (v) => set("keyframe_width", v), { step: 32 })) : null,
+          r.keyframe_size === "custom" ? field("Height", num(r.keyframe_height, (v) => set("keyframe_height", v), { step: 32 })) : null,
+          field("Steps", num(r.qwen_steps, (v) => set("qwen_steps", v), { min: 1, max: 80 })),
+          field("CFG", num(r.qwen_cfg, (v) => set("qwen_cfg", v), { min: 1, max: 10, step: 0.5 })),
+          field("Sampler", sel(comfy.samplers || [r.qwen_sampler], r.qwen_sampler, (v) => set("qwen_sampler", v))),
+          field("Scheduler", sel(comfy.schedulers || [r.qwen_scheduler], r.qwen_scheduler, (v) => set("qwen_scheduler", v))),
+          field("Turbo LoRA", chk("8-step turbo (faster, softer)", r.qwen_turbo, (v) => set("qwen_turbo", v))),
+          field("Candidates per keyframe", sel([1, 2, 3, 4], r.keyframe_candidates, (v) => set("keyframe_candidates", Number(v))), "pick the best in the gallery"),
+          field("Reference resolution", num(r.qwen_ref_resolution, (v) => set("qwen_ref_resolution", v), { step: 32 }))),
+        field("Negative prompt", area(r.qwen_negative, (v) => set("qwen_negative", v), { rows: 2 }))),
+      h("div", { class: "card" }, h("h3", {}, "Sound & output"),
+        h("div", { class: "grid g4" },
+          field("Audio", sel([["keep", "Keep H3's sound"], ["mute", "Mute"], ["music", "Mix a music track under it"], ["music_only", "Music only"]], r.audio, (v) => set("audio", v, true))),
+          r.audio?.startsWith("music") ? field("Music volume", num(r.music_volume, (v) => set("music_volume", v), { min: 0, max: 2, step: 0.05 }), opts.musicUpload ? null : "upload the track in the project after creating it") : null,
+          r.audio?.startsWith("music") && opts.musicUpload ? field("Music file", opts.musicUpload) : null,
+          field("Scene transition", sel([["cut", "Cut"], ["crossfade", "Crossfade"]], r.transition, (v) => set("transition", v, true))),
+          r.transition === "crossfade" ? field("Crossfade (s)", num(r.crossfade_s, (v) => set("crossfade_s", v), { step: 0.1, min: 0.1 })) : null,
+          field("Codec", sel([["libx264", "H.264"], ["libx265", "H.265"], ["h264_nvenc", "H.264 (NVENC)"]], r.codec, (v) => set("codec", v))),
+          field("Quality (CRF)", num(r.crf, (v) => set("crf", v), { min: 0, max: 40 }), "lower = better"),
+          field("Title card", chk("show the title first", r.title_card, (v) => set("title_card", v, true))),
+          r.title_card ? field("Title card (s)", num(r.title_card_s, (v) => set("title_card_s", v), { step: 0.5 })) : null)),
+      summary);
+    updSummary();
+  }
+  draw();
+  return root;
+}
+
+// ================================================================================ models & LoRAs editor
+const STAGE_INFO = {
+  character: ["Character sheets", "qwen"], location: ["Location plates", "qwen"], keyframe: ["Shot keyframes", "qwen"],
+  video_pass1: ["Video pass 1", "h3"], video_pass2: ["Video pass 2", "h3"],
+};
+function loraStack(list, comfy, engine, onChange, rating) {
+  const box = h("div", {});
+  const loras = comfy?.loras || [];
+  const ratings = comfy?.lora_ratings || {};
+  const fits = (n) => { const l = n.toLowerCase(); return engine === "qwen" ? !/minimax|h3|ltx|wan/.test(l) : !/qwen|flux|krea|klein|ideogram/.test(l); };
+  function draw() {
+    box.innerHTML = "";
+    list.forEach((l, i) => {
+      const r = ratings[l.name] || {};
+      const blocked = rating === "all_ages" && r.rating !== "all_ages";
+      box.append(h("div", { class: "lora-row" },
+        h("input", { type: "checkbox", checked: l.enabled !== false, title: "on/off", onchange: (e) => { l.enabled = e.target.checked; onChange(); } }),
+        h("div", { class: "col", style: { gap: "2px" } }, modelSel(loras.filter(fits).concat(loras.filter((x) => !fits(x))), l.name, (v) => { l.name = v; onChange(); draw(); }),
+          h("div", { class: "row rate" }, h("span", { class: `badge ${r.rating === "all_ages" ? "ok" : "warn"}` }, r.rating === "all_ages" ? "all-ages" : "mature"),
+            blocked ? h("span", { class: "badge err" }, "not allowed in an all-ages film") : null)),
+        num(l.strength ?? 1, (v) => { l.strength = v; onChange(); }, { step: 0.05, title: "strength" }),
+        h("div", { class: "row", style: { gap: "2px" } },
+          h("button", { class: "ghost sm", disabled: i === 0, onclick: () => { [list[i - 1], list[i]] = [list[i], list[i - 1]]; onChange(); draw(); } }, "↑"),
+          h("button", { class: "ghost sm", disabled: i === list.length - 1, onclick: () => { [list[i + 1], list[i]] = [list[i], list[i + 1]]; onChange(); draw(); } }, "↓"),
+          h("button", { class: "ghost sm", onclick: () => { list.splice(i, 1); onChange(); draw(); } }, "✕"))));
+    });
+    box.append(h("button", { class: "sm", style: { marginTop: "8px" }, onclick: () => { list.push({ name: loras.find(fits) || "", strength: 1, enabled: true }); onChange(); draw(); } }, "＋ Add LoRA"));
+  }
+  draw();
+  return box;
+}
+function stageEditor(stage, m, comfy, onChange, opts = {}) {
+  const [title, engine] = STAGE_INFO[stage];
+  m.loras = m.loras || [];
+  const ch = () => onChange();
+  return h("div", { class: "stage" },
+    h("div", { class: "stage-head" }, h("b", {}, title), h("span", { class: "badge" }, engine === "qwen" ? "Qwen Image 2.1" : "MiniMax H3")),
+    h("div", { class: "grid g2" },
+      field("Model (UNET)", modelSel(comfy.unets, m.unet, (v) => { m.unet = v; ch(); })),
+      stage !== "video_pass2" ? field("Text encoder", modelSel(comfy.clips, m.clip, (v) => { m.clip = v; ch(); })) : null,
+      stage !== "video_pass2" ? field(engine === "h3" ? "Video VAE" : "VAE", modelSel(comfy.vaes, m.vae, (v) => { m.vae = v; ch(); })) : null,
+      stage === "video_pass1" ? field("Audio VAE", modelSel(comfy.vaes, m.audio_vae, (v) => { m.audio_vae = v; ch(); })) : null,
+      stage === "video_pass2" ? field("Latent upscaler", modelSel(comfy.upscalers, m.upscaler, (v) => { m.upscaler = v; ch(); })) : null,
+      stage !== "video_pass2" && opts.showClipType ? field("Encoder type", modelSel(comfy.clip_types, m.clip_type, (v) => { m.clip_type = v; ch(); })) : null),
+    h("div", { class: "small muted", style: { marginTop: "10px" } }, stage === "video_pass2" ? "LoRA stack (the turbo LoRA is the first row; the text encoder and VAEs are pass 1's)" : "LoRA stack (applied in order)"),
+    loraStack(m.loras, comfy, engine, ch, opts.rating));
+}
+function modelsEditor(models, comfy, onChange, opts = {}) {
+  const root = h("div", { class: "col", style: { gap: "12px" } });
+  const presets = opts.presets || {};
+  const presetBar = h("div", { class: "row" },
+    h("b", {}, "Model preset"),
+    sel([["", "— apply a saved preset —"], ...Object.keys(presets).map((k) => [k, k])], "", (v) => { if (!v) return; const p = clone(presets[v]); for (const k of Object.keys(p)) models[k] = p[k]; onChange(); draw(); }),
+    opts.onSavePreset ? h("button", { class: "sm", onclick: () => opts.onSavePreset(clone(models)) }, "Save these as a preset…") : null);
+  function draw() {
+    root.innerHTML = "";
+    root.append(presetBar,
+      h("div", { class: "grid g3" }, ["character", "location", "keyframe"].map((s) => stageEditor(s, models[s], comfy, onChange, opts))),
+      h("div", { class: "grid g2" }, ["video_pass1", "video_pass2"].map((s) => stageEditor(s, models[s], comfy, onChange, opts))),
+      h("div", { class: "stage" }, h("div", { class: "stage-head" }, h("b", {}, "Qwen turbo LoRA"), h("span", { class: "muted small" }, "used on every image stage when “Turbo LoRA” is on")),
+        h("div", { class: "grid g2" }, field("LoRA", modelSel(comfy.loras, models.qwen_turbo_lora?.name, (v) => { models.qwen_turbo_lora = { ...(models.qwen_turbo_lora || {}), name: v }; onChange(); })),
+          field("Strength", num(models.qwen_turbo_lora?.strength ?? 1, (v) => { models.qwen_turbo_lora.strength = v; onChange(); }, { step: 0.05 })))));
+  }
+  draw();
+  return root;
+}
+
+// ================================================================================ new film page
+route(/^#\/new$/, async (main) => {
+  const [d, comfy, library] = await Promise.all([loadDefaults(true), loadComfy(), guidesLibrary(true)]);
+  const form = { input_kind: "hint", text: "", title: "", notes: "", run_mode: d.run_mode, llm: { planner: d.llm.planner, reviewer: d.llm.reviewer },
+    render: clone(d.render), models: clone(d.models), guides: { film: [], pool: [], pool_all: false }, start: true };
+  const profiles = Object.keys(d.llm.profiles);
+  const text = area("", (v) => (form.text = v), { rows: 10, placeholder: "A few words — the agent writes the story…" });
+  text.addEventListener("input", () => (form.text = text.value));
+  const fileInp = h("input", { type: "file", accept: ".txt,.md", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; text.value = form.text = await f.text(); form.input_kind = "story"; kindSeg.replaceWith(kindSeg = mkKind()); } });
+  let kindSeg = mkKind();
+  function mkKind() { return segmented([["hint", "A hint or idea"], ["story", "A full story"]], form.input_kind, (v) => { form.input_kind = v; text.placeholder = v === "hint" ? "A few words — the agent writes the story…" : "Paste the whole story. # SCENE headings and - beats are welcome but optional."; }); }
+  const runModes = [["autonomous", "Autonomous", "Story in, film out. The agent reviews its own keyframes."],
+    ["pause_after_keyframes", "Pause after keyframes", "Stops before the long video render so you can check the keyframes."],
+    ["pause_after_plan_and_keyframes", "Pause after plan and keyframes", "Two stops: approve the shot list, then the keyframes."]];
+  const modeBox = h("div", { class: "grid g3" });
+  function drawModes() { modeBox.innerHTML = ""; for (const [v, l, hint] of runModes) modeBox.append(h("div", { class: "card", style: { cursor: "pointer", borderColor: form.run_mode === v ? "var(--accent)" : "" }, onclick: () => { form.run_mode = v; drawModes(); } }, h("b", {}, l), h("div", { class: "small muted" }, hint))); }
+  drawModes();
+  const sections = h("div", {});
+  main.append(
+    h("div", { class: "page-head" }, h("h1", {}, "New film"), h("div", { class: "grow" })),
+    h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "10px" } }, h("h2", { style: { margin: 0 } }, "1 · Story"), h("div", { class: "grow" }), kindSeg, h("label", { class: "btn" }, "Load a .txt", h("span", { class: "hidden" }, fileInp))),
+      text,
+      h("div", { class: "grid g2", style: { marginTop: "10px" } },
+        field("Title (optional)", txt("", (v) => (form.title = v), { placeholder: "the agent chooses one if empty" }), "the film is saved as <Title>.mp4"),
+        field("Directing notes (optional)", area("", (v) => (form.notes = v), { rows: 2, placeholder: "e.g. only close-ups and 3/4 shots, warm evening light, Tamil dialogue" })))),
+    h("div", { class: "card" }, h("h2", {}, "2 · How the agent runs"), modeBox,
+      h("div", { class: "grid g3", style: { marginTop: "12px" } },
+        field("Planner LLM", sel(profiles.map((p) => [p, `${p} · ${d.llm.profiles[p].model}`]), form.llm.planner, (v) => (form.llm.planner = v))),
+        field("Keyframe reviewer (vision)", sel([["", "No review"], ...profiles.filter((p) => d.llm.profiles[p].vision).map((p) => [p, `${p} · ${d.llm.profiles[p].model}`])], form.llm.reviewer, (v) => (form.llm.reviewer = v)), "only profiles marked “vision”"),
+        field("Change profiles", h("a", { href: "#/settings" }, h("button", { class: "sm" }, "Settings → LLM profiles"))))),
+    h("div", { class: "card" }, h("h2", {}, "3 · Guides"), h("p", { class: "muted small" }, "Your own instructions for the writer. Tick a guide for the whole film, or put it in the scene pool and the planner gives it to the scenes it fits (you can change that in the plan)."),
+      guidePicker(form.guides, library, () => {})),
+    h("div", { class: "card" }, h("h2", {}, "4 · Render options"), renderOptionsForm(form.render, () => {}, { comfy })),
+    h("div", { class: "card" }, h("h2", {}, "5 · Models & LoRAs"), h("p", { class: "muted small" }, "Defaults come from Settings. Change any stage for this film only."),
+      modelsEditor(form.models, comfy, () => {}, { presets: d.model_presets })),
+    sections,
+    h("div", { class: "row", style: { marginTop: "18px" } }, h("div", { class: "grow" }),
+      h("button", { onclick: () => create(false) }, "Create without starting"),
+      h("button", { class: "primary", onclick: () => create(true) }, "Create & start ▶")));
+  async function create(start) {
+    form.text = text.value;
+    if (!form.text.trim()) { toast("Write a story or a hint first", "err"); return; }
+    const r = await act(() => API.post("/api/projects", { ...form, start }));
+    location.hash = `#/p/${r.id}`;
+  }
+});
+
+// ================================================================================ guides
+route(/^#\/guides(?:\/([\w-]+))?$/, async (main, gid) => window.renderGuides(main, gid));
+
+// ================================================================================ project workspace
+const STAGES = [["intake", "Story"], ["plan", "Plan"], ["refs", "References"], ["keyframes", "Keyframes"], ["review", "Review"], ["clips", "Clips"], ["fixes", "Fixes"], ["sound", "Sound"], ["film", "Film"]];
+route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
+  if (tab === "review") return window.renderReview(main, pid);
+  let P = await API.get(`/api/projects/${pid}`);
+  const comfy = await loadComfy().catch(() => ({}));
+  const header = h("div", {}); const body = h("div", {});
+  main.append(header, body);
+  const isPortrait = () => P.render.orientation === "9:16";
+  const fileUrl = (f) => (f ? API.file(pid, f) : "");
+
+  function drawHeader() {
+    header.innerHTML = "";
+    const st = P.state; const s = st.status;
+    const idx = STAGES.findIndex(([k]) => k === st.stage);
+    const titleInp = h("input", { value: P.title || P.plan?.title || pid, style: { fontSize: "20px", fontWeight: 600, background: "transparent", border: "1px solid transparent", padding: "2px 6px", width: "auto", minWidth: "260px" } });
+    titleInp.addEventListener("focus", () => (titleInp.style.borderColor = "var(--line2)"));
+    titleInp.addEventListener("blur", () => (titleInp.style.borderColor = "transparent"));
+    titleInp.addEventListener("change", async () => { P = await act(() => API.patch(`/api/projects/${pid}`, { title: titleInp.value }), "Title saved — the film file follows it"); drawHeader(); });
+    const ctl = h("div", { class: "row" });
+    if (["idle", "paused", "error", "cancelled", "done"].includes(s)) ctl.append(h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/resume`), "Queued") }, s === "idle" && st.stage === "intake" ? "▶ Start" : s === "done" ? "▶ Update film" : "▶ Resume"));
+    if (["running", "queued"].includes(s)) ctl.append(h("button", { onclick: () => act(() => API.post(`/api/projects/${pid}/pause`), "Pausing after the current job") }, "❚❚ Pause"), h("button", { class: "danger", onclick: () => act(() => API.post(`/api/projects/${pid}/cancel`), "Cancelled") }, "■ Cancel"));
+    if (s === "waiting_approval") {
+      const what = !P.approvals.plan && P.run_mode === "pause_after_plan_and_keyframes" && ["plan", "intake"].includes(st.stage) ? "plan" : "keyframes";
+      ctl.append(h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/approve`, { what }), "Approved — continuing") }, what === "plan" ? "✓ Approve plan" : "✓ Approve keyframes & render"));
+    }
+    if (P.film?.file) ctl.append(h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "▶ Review film")));
+    header.append(
+      h("div", { class: "page-head" }, h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),
+      h("div", { class: "stepper" }, STAGES.map(([k, l], i) => h("div", { class: s === "done" || i < idx ? "done" : i === idx ? "now" : "" }, s === "done" || i < idx ? "✓" : "", l))),
+      st.error ? h("div", { class: "notice err", style: { marginBottom: "12px" } }, st.error) : null,
+      s === "refused" ? h("div", { class: "notice err", style: { marginBottom: "12px" } }, "Refused: ", st.message) : null,
+      s === "waiting_approval" ? h("div", { class: "notice acc", style: { marginBottom: "12px" } }, st.message, " — look through the ", h("a", { href: `#/p/${pid}/${st.stage === "plan" ? "plan" : "images"}` }, st.stage === "plan" ? "plan" : "keyframes"), ", change anything you like, then approve.") : null,
+      st.message && !["waiting_approval", "refused"].includes(s) && !st.error ? h("div", { class: "muted small", style: { marginBottom: "10px" } }, st.message, st.progress ? ` · ${st.progress.done}/${st.progress.total}` : "") : null,
+      h("div", { class: "tabs" }, [["overview", "Overview"], ["story", "Story"], ["plan", "Plan"], ["images", "Images"], ["clips", "Clips"], ["sound", "Sound"], ["film", "Film"], ["settings", "Settings"], ["chat", "Director chat"], ["log", "Log"]]
+        .map(([k, l]) => h("a", { href: `#/p/${pid}/${k}`, class: k === tab ? "on" : "" }, l, k === "images" && P.impact?.keyframes?.length ? h("span", { class: "badge" }, P.impact.keyframes.length) : k === "sound" && P.impact?.sound?.length ? h("span", { class: "badge" }, P.impact.sound.length) : null))));
+  }
+
+  // ---- overview: live panel + summary
+  function liveBox() {
+    const job = live.job[pid] || P.job;
+    const pv = live.preview[pid];
+    const screen = h("div", { class: `screen ${isPortrait() ? "portrait" : ""}` }, job ? previewEl(pv) : (P.film?.poster ? h("img", { src: fileUrl(P.film.poster) }) : h("div", { class: "faint" }, "Nothing rendering")),
+      job ? h("span", { class: "tag badge acc" }, h("span", { class: "dot run" }), job.pass ? `${job.pass}` : "rendering") : null);
+    let pct = 0, eta = "";
+    if (job && job.total) { pct = Math.round(100 * (job.step || 0) / job.total); const per = pv?.avg_step_ms; if (per) eta = fmtTime(((job.total - (job.step || 0)) * per) / 1000); else if (job.started && job.step) eta = fmtTime(((Date.now() / 1000 - job.started) / job.step) * (job.total - job.step)); }
+    const prog = P.state.progress;
+    return h("div", { class: "live" }, screen,
+      h("div", { class: "card" }, h("h3", {}, "Now"),
+        job ? h("div", { class: "col" }, h("b", {}, job.label), h("div", { class: "bar" }, h("i", { style: { width: pct + "%" } })),
+          h("dl", { class: "kv" }, h("dt", {}, "Step"), h("dd", {}, job.step != null ? `${job.step} / ${job.total}` : "starting…"), h("dt", {}, "Pass"), h("dd", {}, job.pass || "–"),
+            h("dt", {}, "ETA (this job)"), h("dd", {}, eta || "–"), pv?.sigma != null ? [h("dt", {}, "Sigma"), h("dd", {}, Number(pv.sigma).toFixed(3))] : null,
+            prog ? [h("dt", {}, "Stage"), h("dd", {}, `${prog.done} / ${prog.total} done`)] : null))
+          : h("div", { class: "muted" }, P.state.status === "done" ? "The film is ready." : P.state.message || "Idle."),
+        h("hr", { style: { border: 0, borderTop: "1px solid var(--line)", margin: "14px 0" } }),
+        h("dl", { class: "kv" },
+          h("dt", {}, "Run mode"), h("dd", {}, P.run_mode.replaceAll("_", " ")),
+          h("dt", {}, "Size"), h("dd", {}, `${P.sizes.final.join("×")}${P.render.pass2_enabled ? " (2-pass)" : " (1 pass)"}`),
+          h("dt", {}, "Shots"), h("dd", {}, P.plan ? `${P.plan.scenes.reduce((a, s) => a + s.shots.length, 0)} in ${P.plan.scenes.length} scenes` : "not planned yet"),
+          h("dt", {}, "To do"), h("dd", {}, P.impact?.plan ? "plan" : `${P.impact?.refs?.length || 0} refs · ${P.impact?.keyframes?.length || 0} keyframes · ${P.impact?.clips?.length || 0} clips${P.impact?.sound?.length ? ` · ${P.impact.sound.length} sounds` : ""}${P.impact?.film ? " · film" : ""}`),
+          h("dt", {}, "LLM"), h("dd", {}, `${P.llm.planner} plans${P.llm.reviewer ? `, ${P.llm.reviewer} reviews` : ""}`))));
+  }
+
+  const tabs = {
+    overview() {
+      const box = h("div", {}, liveBox());
+      if (P.film?.file) box.append(h("div", { class: "card", style: { marginTop: "14px" } }, h("div", { class: "row" }, h("h3", { style: { margin: 0 } }, "Film"), h("div", { class: "grow" }), h("a", { href: `#/p/${pid}/review` }, h("button", { class: "sm primary" }, "Open the review editor"))),
+        h("div", { class: "muted small", style: { margin: "6px 0" } }, P.film.file)));
+      const ev = h("div", { class: "log", style: { marginTop: "14px", maxHeight: "220px" } });
+      API.get(`/api/projects/${pid}/events?limit=40`).then((list) => { list.reverse().forEach((e) => ev.append(logLine(e))); });
+      box.append(h("h3", { style: { marginTop: "18px" } }, "Recent activity"), ev);
+      return box;
+    },
+    story() {
+      const t = area(P.story || P.input.text, null, { rows: 22 });
+      return h("div", { class: "col" }, h("div", { class: "notice" }, P.story ? "This is the story the plan is made from. After editing it, press “Re-plan” to write a new plan (the old one is kept as a file)." : "The agent hasn't written the story yet; this is your input."),
+        t, h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act(() => API.put(`/api/projects/${pid}/story`, { story: t.value }), "Story saved") }, "Save story"),
+          h("button", { onclick: async () => { if (await confirmBox("Re-plan", "Write a new plan from the story? Keyframes and clips of shots that change will be made again.", "Re-plan")) act(() => API.post(`/api/projects/${pid}/replan`), "Re-planning"); } }, "Re-plan from the story")),
+        h("h3", { style: { marginTop: "14px" } }, "Directing notes"), (() => { const n = area(P.notes, null, { rows: 3 }); return h("div", { class: "col" }, n, h("button", { onclick: () => act(() => API.patch(`/api/projects/${pid}`, { notes: n.value }), "Notes saved") }, "Save notes")); })());
+    },
+    plan() { return planEditor(); },
+    images() { return imagesTab(); },
+    clips() { return clipsTab(); },
+    sound() { return renderSoundTab(pid, P, fileUrl); },
+    film() {
+      if (!P.film?.file) return h("div", { class: "empty" }, "The film isn't assembled yet.");
+      return h("div", { class: "col" }, h("video", { src: fileUrl(P.film.file), controls: true, style: { width: "100%", maxHeight: "70vh", background: "#000", borderRadius: "10px" } }),
+        h("div", { class: "row" }, h("b", {}, P.film.file), h("div", { class: "grow" }), h("a", { href: fileUrl(P.film.file), download: P.film.file.split("/").pop() }, h("button", {}, "↓ Download")),
+          h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "Review with timeline & comments"))));
+    },
+    settings() { return projectSettings(); },
+    chat() { return chatTab(); },
+    log() { const box = h("div", { class: "log", style: { maxHeight: "70vh" } }); API.get(`/api/projects/${pid}/events?limit=500`).then((l) => { l.forEach((e) => box.append(logLine(e))); box.scrollTop = 1e9; });
+      cleanup.push(on((m) => { if (m.project === pid && m.kind === "log") { box.append(logLine(m.data)); box.scrollTop = 1e9; } })); return box; },
+  };
+
+  // ---- plan editor
+  function planEditor() {
+    if (!P.plan) return h("div", { class: "empty" }, "No plan yet. ", P.state.status === "idle" ? h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/start`, { until: "plan" }), "Planning…") }, "Write the plan") : "It appears here as soon as the planner finishes.");
+    const plan = clone(P.plan);
+    let dirty = false, library = window._guides || null;
+    if (!library) guidesLibrary(true).then((l) => { library = l; drawScenes(); });
+    const saveBar = h("div", { class: "summary-box hidden" }, h("b", {}, "Unsaved changes"), h("div", { class: "grow" }),
+      h("button", { onclick: () => render() }, "Discard"), h("button", { class: "primary", onclick: save }, "Save plan"));
+    const mark = () => { dirty = true; saveBar.classList.remove("hidden"); };
+    async function save() {
+      const imp = await act(() => API.post(`/api/projects/${pid}/impact`, { plan }));
+      const msg = `This will make again: ${imp.refs.length} reference images, ${imp.keyframes.length} keyframes, ${imp.clips.length} clips${imp.film ? ", and the film" : ""}.`;
+      if (!(await confirmBox("Save the plan?", msg, "Save"))) return;
+      P = await act(() => API.put(`/api/projects/${pid}/plan`, { plan }), "Plan saved"); dirty = false; render();
+    }
+    const chars = plan.characters, locs = plan.locations;
+    const charTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Age", "Look (face, hair, build)", "Wardrobe", "Voice"].map((t) => h("th", {}, t))),
+      chars.map((c) => h("tr", {}, h("td", { style: { width: "150px" } }, txt(c.name, (v) => { c.name = v; mark(); }), h("div", { class: "faint small mono" }, c.id)),
+        h("td", { style: { width: "80px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0 })),
+        h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3 })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3 })),
+        h("td", { style: { width: "180px" } }, area(c.voice, (v) => { c.voice = v; mark(); }, { rows: 3 })))));
+    const locTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Description"].map((t) => h("th", {}, t))),
+      locs.map((l) => h("tr", {}, h("td", { style: { width: "200px" } }, txt(l.name, (v) => { l.name = v; mark(); }), h("div", { class: "faint small mono" }, l.id)), h("td", {}, area(l.description, (v) => { l.description = v; mark(); }, { rows: 2 })))));
+    const scenesBox = h("div", {});
+    function shotRow(sc, sh, i) {
+      sh.overrides = sh.overrides || {};
+      const chipBox = h("div", { class: "chips" }, chars.map((c) => h("span", { class: `chip ${sh.characters.includes(c.id) ? "on" : ""}`, onclick: (e) => { const on = sh.characters.includes(c.id); sh.characters = on ? sh.characters.filter((x) => x !== c.id) : [...sh.characters, c.id]; e.target.classList.toggle("on", !on); mark(); } }, c.name)));
+      const frames = 5 + 17 * Math.max(1, Math.round((sh.duration_s * 24 - 5) / 17));
+      const kf = P.shots[sh.id]?.keyframe;
+      return h("tr", {},
+        h("td", { style: { width: "120px" } }, h("div", { class: "mono small" }, sh.id),
+          kf ? h("img", { src: fileUrl(kf.file), style: { width: "110px", borderRadius: "6px", marginTop: "6px", cursor: "zoom-in" }, onclick: () => lightbox(fileUrl(kf.file)) }) : null,
+          h("div", { class: "row", style: { gap: "2px", marginTop: "6px" } },
+            h("button", { class: "ghost sm", title: "move up", disabled: i === 0, onclick: () => { [sc.shots[i - 1], sc.shots[i]] = [sc.shots[i], sc.shots[i - 1]]; mark(); drawScenes(); } }, "↑"),
+            h("button", { class: "ghost sm", title: "move down", disabled: i === sc.shots.length - 1, onclick: () => { [sc.shots[i + 1], sc.shots[i]] = [sc.shots[i], sc.shots[i + 1]]; mark(); drawScenes(); } }, "↓"),
+            h("button", { class: "ghost sm", title: "delete shot", onclick: () => { sc.shots.splice(i, 1); mark(); drawScenes(); } }, "✕"))),
+        h("td", { style: { width: "160px" } }, field("Seconds", num(sh.duration_s, (v) => { sh.duration_s = v; mark(); drawScenes(); }, { step: 0.5, min: 1 }), `${frames} frames`),
+          field("Characters", chipBox),
+          field("Location", sel([["", "scene's"], ...locs.map((l) => [l.id, l.name])], sh.location_id || "", (v) => { sh.location_id = v || null; mark(); })),
+          chk("continues into next", sh.continuous_with_next, (v) => { sh.continuous_with_next = v; mark(); })),
+        h("td", {}, field("Keyframe prompt (first frame)", area(sh.keyframe_prompt, (v) => { sh.keyframe_prompt = v; mark(); }, { rows: 5 }))),
+        h("td", {}, field("Video prompt (action, camera, dialogue, sound)", area(sh.video_prompt, (v) => { sh.video_prompt = v; mark(); }, { rows: 5 }))),
+        h("td", { style: { width: "170px" } },
+          field("Mode", sel([["", "project's"], "i2va", "fl2va", "ref2va", "t2va"], sh.overrides.mode || "", (v) => { sh.overrides.mode = v || null; mark(); })),
+          field("Pass 2", sel([["", "project's"], ["on", "on"], ["off", "off"]], sh.overrides.pass2_enabled == null ? "" : sh.overrides.pass2_enabled ? "on" : "off", (v) => { sh.overrides.pass2_enabled = v === "" ? null : v === "on"; mark(); })),
+          field("Seed", num(sh.overrides.seed, (v) => { sh.overrides.seed = v; mark(); }, { placeholder: "auto" })),
+          h("button", { class: "sm", style: { marginTop: "6px" }, onclick: () => shotModels(sh, mark) }, "Models for this shot…",
+            (sh.overrides.keyframe_models || sh.overrides.video_pass1_models || sh.overrides.video_pass2_models) ? " ●" : "")));
+    }
+    function drawScenes() {
+      scenesBox.innerHTML = "";
+      plan.scenes.forEach((sc) => {
+        const total = sc.shots.reduce((a, s) => a + (5 + 17 * Math.max(1, Math.round((s.duration_s * 24 - 5) / 17))) / 24, 0);
+        scenesBox.append(h("div", { class: "scene-head" }, h("h2", { style: { margin: 0 } }, sc.title || sc.id), h("span", { class: "badge" }, sc.id), h("span", { class: "muted small" }, `${sc.shots.length} shots · ${total.toFixed(1)}s`),
+          h("div", { class: "grow" }), field("", sel([["", "no location"], ...locs.map((l) => [l.id, l.name])], sc.location_id || "", (v) => { sc.location_id = v || null; mark(); })),
+          h("button", { class: "sm", onclick: () => { const n = sc.shots.length + 1; sc.shots.push({ id: `${sc.id}_${String(n).padStart(2, "0")}${sc.shots.some((s) => s.id === `${sc.id}_${String(n).padStart(2, "0")}`) ? "b" : ""}`, duration_s: P.render.shot_length_s, characters: [], location_id: null, keyframe_prompt: "", video_prompt: "", continuous_with_next: false, overrides: {} }); mark(); drawScenes(); } }, "＋ Shot")),
+          h("div", { class: "muted small", style: { marginBottom: "6px" } }, sc.summary),
+          library ? sceneGuideChips(sc, library, mark) : null,
+          h("table", { class: "shot-table" }, h("tr", {}, ["Shot", "Timing & cast", "Keyframe", "Video", "Overrides"].map((t) => h("th", {}, t))), sc.shots.map((sh, i) => shotRow(sc, sh, i))));
+      });
+    }
+    drawScenes();
+    return h("div", {},
+      h("div", { class: "card" }, h("div", { class: "grid g3" }, field("Title", txt(plan.title, (v) => { plan.title = v; mark(); })), field("Logline", txt(plan.logline, (v) => { plan.logline = v; mark(); })), field("Visual style (every image and clip)", area(plan.style, (v) => { plan.style = v; mark(); }, { rows: 2 })))),
+      h("div", { class: "card" }, h("h3", {}, "Characters"), h("div", { class: "muted small", style: { marginBottom: "6px" } }, "Ages set the film's rating: all-ages unless every character is 18 or over."), charTable),
+      h("div", { class: "card" }, h("h3", {}, "Locations"), locTable),
+      scenesBox, saveBar);
+  }
+  function shotModels(sh, mark) {
+    const ov = sh.overrides;
+    const box = h("div", { class: "col" });
+    const mk = (key, stage, title) => {
+      const cur = ov[key] || { unet: null, loras: null };
+      const use = chk(`Override ${title}`, !!ov[key], (v) => { ov[key] = v ? { unet: P.models[stage].unet, loras: clone(P.models[stage].loras || []) } : null; draw(); });
+      const inner = ov[key] ? h("div", { class: "grid g2" }, field("Model", modelSel(comfy.unets, ov[key].unet, (v) => (ov[key].unet = v))),
+        h("div", {}, h("div", { class: "small muted" }, "LoRAs"), loraStack(ov[key].loras = ov[key].loras || [], comfy, STAGE_INFO[stage][1], () => {}, P.rating))) : null;
+      return h("div", { class: "stage" }, use, inner);
+    };
+    function draw() { box.innerHTML = ""; box.append(mk("keyframe_models", "keyframe", "keyframe model"), mk("video_pass1_models", "video_pass1", "video pass 1"), mk("video_pass2_models", "video_pass2", "video pass 2")); }
+    draw();
+    modal(`Models for shot ${sh.id}`, box, [["Done", () => { mark(); }, "primary"]], true);
+  }
+
+  // ---- images (refs + keyframes)
+  function imagesTab() {
+    if (!P.plan) return h("div", { class: "empty" }, "Images appear after planning.");
+    const wrap = h("div", {});
+    const refsGrid = h("div", { class: "media-grid" });
+    const items = [...P.plan.characters.map((c) => ["character", c.id, c.name, `${c.age ?? "?"} y · ${c.description}`]), ...P.plan.locations.map((l) => ["location", l.id, l.name, l.description])];
+    for (const [kind, id, name, desc] of items) {
+      const key = `${kind}:${id}`, e = P.refs[key];
+      const stale = P.impact?.refs?.includes(key);
+      refsGrid.append(h("div", { class: "media" },
+        h("div", { class: `pic ${kind === "character" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
+          h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.user ? h("span", { class: "badge info" }, "uploaded") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
+        h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc)),
+        h("div", { class: "actions" },
+          h("button", { class: "sm", onclick: () => regenDialog(`Regenerate ${name}`, kind, (models) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/regenerate`, { models })) }, "↻ Regenerate"),
+          uploadBtn(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/upload`, "↑ Use my image"))));
+    }
+    const kfGrid = h("div", { class: "media-grid" });
+    for (const sc of P.plan.scenes) for (const sh of sc.shots) {
+      const st = P.shots[sh.id] || {}; const kf = st.keyframe; const rv = kf?.review;
+      const stale = P.impact?.keyframes?.includes(sh.id);
+      const cands = kf?.candidates?.length > 1 ? h("div", { class: "cands" }, kf.candidates.map((c, i) => h("img", { src: fileUrl(c), class: c === kf.file ? "on" : "", title: `candidate ${i + 1}`, onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/pick`, { index: i }), "Picked").then((r) => { P = r; render(); }) }))) : null;
+      kfGrid.append(h("div", { class: "media" },
+        h("div", { class: `pic ${isPortrait() ? "portrait" : ""}`, onclick: () => kf && lightbox(fileUrl(kf.file)) }, kf ? h("img", { src: fileUrl(kf.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
+          h("div", { class: "over" }, h("span", { class: "badge" }, sh.id), kf?.pinned ? h("span", { class: "badge ok" }, "approved") : null, kf?.user ? h("span", { class: "badge info" }, "uploaded") : null,
+            rv ? h("span", { class: `badge ${rv.passed ? "ok" : "warn"}`, title: (rv.problems || []).join("\n") }, `review ${rv.score}/10`) : null, stale ? h("span", { class: "badge warn" }, kf ? "will be redone" : "to do") : null)),
+        h("div", { class: "info" }, cands, h("div", { class: "clamp" }, sh.keyframe_prompt), rv && !rv.passed && rv.problems?.length ? h("div", { class: "small", style: { color: "var(--warn)" } }, rv.problems.join("; ")) : null),
+        h("div", { class: "actions" },
+          kf ? h("button", { class: "sm", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/approve`, { pinned: !kf.pinned })).then(reload) }, kf.pinned ? "Unapprove" : "✓ Approve") : null,
+          h("button", { class: "sm", onclick: () => kfRegen(sh) }, "↻ Regenerate…"),
+          uploadBtn(`/api/projects/${pid}/shots/${sh.id}/keyframe/upload`, "↑ Upload"))));
+    }
+    const pendingKf = P.impact?.keyframes?.length || 0, pendingRefs = P.impact?.refs?.length || 0;
+    wrap.append(
+      (pendingKf || pendingRefs) ? h("div", { class: "notice warn", style: { marginBottom: "12px" } }, `${pendingRefs} reference images and ${pendingKf} keyframes are waiting to be made. `,
+        h("button", { class: "sm primary", onclick: () => act(() => API.post(`/api/projects/${pid}/start`, { until: "keyframes" }), "Queued") }, "Make them now")) : null,
+      h("h2", {}, "Reference images"), refsGrid, h("h2", { style: { marginTop: "22px" } }, "Shot keyframes"), kfGrid);
+    return wrap;
+  }
+  function uploadBtn(url, label) {
+    const inp = h("input", { type: "file", accept: "image/*", class: "hidden", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; P = await act(() => API.upload(url, f), "Uploaded"); render(); } });
+    return h("label", { class: "btn sm" }, label, inp);
+  }
+  function regenDialog(title, stage, send, extra) {
+    const models = { unet: P.models[stage].unet, loras: clone(P.models[stage].loras || []) };
+    let custom = false;
+    const inner = h("div", { class: "grid g2" }, field("Model", modelSel(comfy.unets, models.unet, (v) => (models.unet = v))), h("div", {}, h("div", { class: "small muted" }, "LoRAs"), loraStack(models.loras, comfy, STAGE_INFO[stage][1], () => {}, P.rating)));
+    inner.style.display = "none";
+    const body = h("div", { class: "col" }, extra || null, h("p", { class: "muted" }, "A new seed is used. Leave the models as they are, or pick different ones for this one redo (the result is then kept as is)."),
+      chk("Use different models for this redo", false, (v) => { custom = v; inner.style.display = v ? "" : "none"; }), inner);
+    modal(title, body, [["Regenerate", async () => { await act(() => send(custom ? models : null), "Queued"); }, "primary"]], true);
+  }
+  function kfRegen(sh) {
+    const prompt = area(sh.keyframe_prompt, null, { rows: 5 });
+    regenDialog(`Regenerate keyframe ${sh.id}`, "keyframe", (models) => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/regenerate`, { models, prompt: prompt.value !== sh.keyframe_prompt ? prompt.value : null }), field("Keyframe prompt", prompt));
+  }
+
+  // ---- clips
+  function clipsTab() {
+    if (!P.plan) return h("div", { class: "empty" }, "Clips appear after planning.");
+    const grid = h("div", { class: "media-grid" });
+    for (const sc of P.plan.scenes) for (const sh of sc.shots) {
+      const c = P.shots[sh.id]?.clip; const stale = P.impact?.clips?.includes(sh.id);
+      const pic = h("div", { class: `pic ${isPortrait() ? "portrait" : ""}` });
+      if (c) { const v = h("video", { src: fileUrl(c.file), poster: c.poster ? fileUrl(c.poster) : "", preload: "none", controls: true }); pic.append(v); pic.style.cursor = "default"; }
+      else pic.append(h("span", { class: "faint" }, "not rendered yet"));
+      pic.append(h("div", { class: "over" }, h("span", { class: "badge" }, sh.id), c ? h("span", { class: "badge" }, c.mode) : null, c?.fixes?.length ? h("span", { class: "badge info" }, `${c.fixes.length} fix${c.fixes.length > 1 ? "es" : ""}`) : null, stale ? h("span", { class: "badge warn" }, c ? "will be redone" : "to do") : null));
+      grid.append(h("div", { class: "media" }, pic, h("div", { class: "info" }, h("div", { class: "clamp" }, sh.video_prompt)),
+        h("div", { class: "actions" }, h("button", { class: "sm", onclick: () => regenDialog(`Render clip ${sh.id} again`, "video_pass1", (models) => API.post(`/api/projects/${pid}/shots/${sh.id}/clip/rerender`, { models: models ? { video_pass1: models } : null })) }, "↻ Render again…"))));
+    }
+    return grid;
+  }
+
+  // ---- per-project settings
+  function guidesCard() {
+    const conf = clone(P.guides || { film: [], pool: [], pool_all: false });
+    const card = h("div", { class: "card" }, h("h2", {}, "Guides"), h("div", { class: "faint small" }, "loading…"));
+    const btn = h("button", { class: "primary sm", disabled: true, onclick: async () => { P = await act(() => API.patch(`/api/projects/${pid}`, { guides: conf }), "Guides saved"); btn.disabled = true; } }, "Save guides");
+    guidesLibrary(true).then((lib) => {
+      card.lastChild.remove();
+      card.append(h("p", { class: "muted small" }, P.plan ? "The plan is already written: these apply to the director chat, review fixes and the next re-plan. Scene guides are edited per scene in the Plan tab." : "Used when the agent writes the story and the plan."),
+        guidePicker(conf, lib, () => (btn.disabled = false), { rating: P.rating }), h("div", { class: "row", style: { marginTop: "8px" } }, h("div", { class: "grow" }), btn));
+    });
+    return card;
+  }
+  function projectSettings() {
+    const r = clone(P.render), models = clone(P.models);
+    const prev = clone(P.previews), ag = clone(P.agent);
+    const box = h("div", {});
+    const applyBtn = h("button", { class: "primary", onclick: async () => {
+      const imp = await act(() => API.post(`/api/projects/${pid}/impact`, { render: r, models }));
+      const msg = `With these settings the next run makes again: ${imp.refs.length} reference images, ${imp.keyframes.length} keyframes, ${imp.clips.length} clips${imp.film ? " and the film" : ""}.\n(Approved, uploaded and one-off results are kept unless their size changes.)`;
+      if (!(await confirmBox("Apply settings?", msg, "Apply"))) return;
+      P = await act(() => API.patch(`/api/projects/${pid}`, { render: r, models, previews: prev, agent: ag }), "Settings saved"); render(); } }, "Apply…");
+    const music = h("label", { class: "btn sm" }, P.render.music_file ? `♪ ${P.render.music_file.split("/").pop()}` : "↑ Upload music", h("input", { type: "file", accept: "audio/*", class: "hidden", onchange: async (e) => { P = await act(() => API.upload(`/api/projects/${pid}/uploads/music`, e.target.files[0]), "Music uploaded"); r.music_file = P.render.music_file; } }));
+    box.append(
+      h("div", { class: "card" }, h("h2", {}, "Run"), h("div", { class: "grid g3" },
+        field("Run mode", sel([["autonomous", "Autonomous"], ["pause_after_keyframes", "Pause after keyframes"], ["pause_after_plan_and_keyframes", "Pause after plan and keyframes"]], P.run_mode, (v) => act(() => API.patch(`/api/projects/${pid}`, { run_mode: v }), "Run mode saved"))),
+        field("Keyframe review", chk("the vision LLM checks every keyframe", ag.review_keyframes, (v) => (ag.review_keyframes = v))),
+        field("Redo tries", num(ag.max_redo, (v) => (ag.max_redo = v), { min: 0, max: 5 })))),
+      guidesCard(),
+      h("div", { class: "card" }, h("h2", {}, "Render options"), renderOptionsForm(r, () => {}, { comfy, musicUpload: music })),
+      h("div", { class: "card" }, h("h2", {}, "Models & LoRAs"), modelsEditor(models, comfy, () => {}, { rating: P.rating, presets: S.defaults?.model_presets })),
+      h("div", { class: "card" }, h("h2", {}, "Live previews"), previewSettings(prev)),
+      h("div", { class: "summary-box" }, h("span", { class: "muted" }, "Changes apply to this film only. You'll see what gets redone before anything is applied."), h("div", { class: "grow" }), applyBtn));
+    return box;
+  }
+
+  // ---- director chat
+  function chatTab() {
+    const log = h("div", { class: "chat" });
+    const input = area("", null, { rows: 2, placeholder: "e.g. make shot s02_03 a close-up and add rain to scene s02" });
+    const send = h("button", { class: "primary", onclick: async () => {
+      const msg = input.value.trim(); if (!msg) return;
+      log.append(h("div", { class: "bubble me" }, msg)); input.value = ""; send.disabled = true;
+      const wait = h("div", { class: "bubble ai muted" }, "thinking…"); log.append(wait);
+      try {
+        const r = await API.post(`/api/projects/${pid}/chat`, { message: msg });
+        wait.remove();
+        const imp = r.impact;
+        log.append(h("div", { class: "bubble ai" }, h("div", {}, r.summary), r.ops.length ? h("div", { class: "ops" }, r.ops.map((o) => `${o.op} ${o.shot_id || o.scene_id || o.character_id || o.location_id || ""} ${Object.keys(o.fields || {}).join(", ")}`).join("\n")) : null,
+          r.ops.length ? h("div", { class: "small muted", style: { margin: "6px 0" } }, `Redoes ${imp.keyframes.length} keyframes, ${imp.clips.length} clips`) : null,
+          r.ops.length ? h("div", { class: "row" }, h("button", { class: "sm primary", onclick: async (e) => { P = await act(() => API.post(`/api/projects/${pid}/chat_apply`, { ops: r.ops }), "Applied to the plan"); e.target.closest(".row").replaceWith(h("span", { class: "badge ok" }, "applied")); } }, "Apply"), h("button", { class: "sm ghost", onclick: (e) => e.target.closest(".row").replaceWith(h("span", { class: "badge" }, "discarded")) }, "Discard")) : null));
+      } catch (e) { wait.textContent = e.message; wait.classList.add("err"); }
+      send.disabled = false;
+    } }, "Send");
+    return h("div", { class: "col" }, h("div", { class: "notice" }, "Tell the director what to change in words. The LLM turns it into plan edits; you see them and what they'd redo before anything changes."), log, h("div", { class: "row" }, h("div", { class: "grow" }, input), send));
+  }
+
+  function logLine(e) { return h("div", { class: e.level }, `${new Date(e.t * 1000).toLocaleTimeString()}  ${e.msg}`); }
+  async function reload() { P = await API.get(`/api/projects/${pid}`); render(); }
+  function render() { drawHeader(); body.innerHTML = ""; body.append((tabs[tab] || tabs.overview)()); }
+  render();
+
+  // live updates
+  let t;
+  cleanup.push(on((m) => {
+    if (m.project !== pid) return;
+    if (m.kind === "preview" || m.kind === "job" || m.kind === "progress") { if (tab === "overview") { const box = $(".live", body); if (box) box.replaceWith(liveBox()); } return; }
+    if (["state", "asset", "plan", "project"].includes(m.kind)) {
+      clearTimeout(t); t = setTimeout(async () => {
+        P = await API.get(`/api/projects/${pid}`); drawHeader();
+        const editing = document.activeElement && body.contains(document.activeElement) && ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName);
+        if (!editing && ["overview", "images", "clips", "film"].includes(tab)) { body.innerHTML = ""; body.append(tabs[tab]()); }
+      }, 500);
+    }
+  }));
+});
+function previewSettings(p) {
+  return h("div", { class: "grid g4" },
+    field("Live previews", chk("show previews while generating", p.enabled, (v) => (p.enabled = v))),
+    field("Max size (px)", num(p.max_resolution, (v) => (p.max_resolution = v), { step: 32 })),
+    field("Frames per video preview", num(p.preview_frames, (v) => (p.preview_frames = v), { min: 1, max: 32 }), "1 = still frame, more = moving preview"),
+    field("Preview fps", num(p.preview_fps, (v) => (p.preview_fps = v), { min: 1, max: 30 })),
+    field("JPEG quality", num(p.jpeg_quality, (v) => (p.jpeg_quality = v), { min: 30, max: 100 })));
+}
+
+// ================================================================================ settings page
+route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
+  let s = await API.get("/api/settings");
+  const comfy = await loadComfy().catch(() => ({}));
+  const sections = [["llm", "LLM profiles"], ["connections", "Connections"], ["models", "Models & LoRAs"], ["render", "Render defaults"], ["loras", "LoRA library"], ["presets", "Model presets"], ["prompts", "Prompts"], ["agent", "Agent & previews"], ["dashboard", "Dashboard"]];
+  const body = h("div", {});
+  main.append(h("div", { class: "page-head" }, h("h1", {}, "Settings"), h("div", { class: "grow" }), h("span", { class: "muted small" }, "Saved settings apply to new films; each film keeps its own copy.")),
+    h("div", { class: "tabs" }, sections.map(([k, l]) => h("a", { href: `#/settings/${k}`, class: k === section ? "on" : "" }, l))), body);
+  const save = async (patch, msg = "Saved") => { s = await act(() => API.put("/api/settings", patch), msg); await loadDefaults(true); return s; };
+  const saveBar = (fn) => h("div", { class: "summary-box" }, h("div", { class: "grow" }), h("button", { class: "primary", onclick: fn }, "Save"));
+
+  const views = {
+    llm() {
+      const profiles = clone(s.llm.profiles);
+      const roles = { planner: s.llm.planner, reviewer: s.llm.reviewer };
+      const box = h("div", { class: "col", style: { gap: "14px" } });
+      function draw() {
+        box.innerHTML = "";
+        box.append(h("div", { class: "card" }, h("h2", {}, "Roles"), h("div", { class: "grid g2" },
+          field("Planner (story, plan, content check, director chat, fix planning)", sel(Object.keys(profiles), roles.planner, (v) => (roles.planner = v))),
+          field("Keyframe reviewer (needs vision)", sel([["", "No review"], ...Object.keys(profiles).filter((k) => profiles[k].vision)], roles.reviewer, (v) => (roles.reviewer = v))))));
+        for (const [name, p] of Object.entries(profiles)) box.append(profileCard(name, p));
+        box.append(h("div", { class: "row" }, h("button", { onclick: () => { let n = "profile", i = 2; while (profiles[n]) n = `profile${i++}`; profiles[n] = { provider: "openai", base_url: "", model: "", api_key_file: "", vision: false, effort: "", max_tokens: 16000, timeout: 900, refusal_fallback: false, _new: true }; draw(); } }, "＋ Add profile"),
+          h("div", { class: "grow" }), h("button", { class: "primary", onclick: async () => {
+            const out = {}; for (const [n, p] of Object.entries(profiles)) { const q = { ...p }; delete q._new; out[p._name || n] = { ...q, _old_name: n }; delete out[p._name || n]._name; }
+            await save({ llm: { profiles: out, profiles_complete: true, planner: roles.planner, reviewer: roles.reviewer } }); render(); } }, "Save LLM settings")));
+      }
+      function profileCard(name, p) {
+        const status = h("span", { class: "small" });
+        const modelList = h("datalist", { id: `ml-${name}` });
+        const modelInp = h("input", { value: p.model || "", list: `ml-${name}`, onchange: (e) => (p.model = e.target.value) });
+        const keyInp = h("input", { type: "password", placeholder: p.api_key_masked ? `saved: ${p.api_key_masked} — type to replace` : "paste an API key", onchange: (e) => (p.api_key = e.target.value) });
+        async function loadModels() {
+          status.textContent = "loading models…";
+          const r = await API.post("/api/options/llm", { name, _old_name: name, profile: p });
+          if (!r.ok) { status.textContent = r.error; status.style.color = "var(--err)"; return; }
+          modelList.innerHTML = ""; r.models.forEach((m) => modelList.append(h("option", { value: m.id }, m.status ? `${m.id} (${m.status})` : m.name)));
+          status.textContent = `${r.models.length} models`; status.style.color = "var(--ok)";
+        }
+        return h("div", { class: "card" },
+          h("div", { class: "row" }, h("input", { value: p._name || name, style: { width: "180px", fontWeight: 600 }, onchange: (e) => (p._name = e.target.value) }),
+            h("span", { class: "badge" }, p.provider === "anthropic" ? "Anthropic API" : "OpenAI-compatible"),
+            roles.planner === name ? h("span", { class: "badge acc" }, "planner") : null, roles.reviewer === name ? h("span", { class: "badge acc" }, "reviewer") : null,
+            h("div", { class: "grow" }), status,
+            h("button", { class: "sm", onclick: async () => { status.textContent = "testing…"; status.style.color = ""; const r = await API.post("/api/settings/test/llm", { name, _old_name: name, profile: p });
+              status.textContent = r.ok ? `✓ ${r.reply} (${r.seconds}s)${r.vision_reply ? ` · vision: ${r.vision_reply}` : ""}` : `✕ ${r.error}`; status.style.color = r.ok ? "var(--ok)" : "var(--err)"; } }, "Test"),
+            h("button", { class: "sm danger", onclick: () => { delete profiles[name]; draw(); } }, "Delete")),
+          h("div", { class: "grid g3", style: { marginTop: "12px" } },
+            field("Provider", sel([["anthropic", "Anthropic (Claude)"], ["openai", "OpenAI-compatible (OpenAI, llm-manager, others)"]], p.provider, (v) => { p.provider = v; draw(); })),
+            field("Base URL", txt(p.base_url, (v) => (p.base_url = v), { placeholder: p.provider === "anthropic" ? "empty = api.anthropic.com" : "http://127.0.0.1:8600/v1" })),
+            field("Model", h("div", { class: "row", style: { flexWrap: "nowrap" } }, modelInp, modelList, h("button", { class: "sm", onclick: loadModels }, "List"))),
+            field("API key", h("div", { class: "row", style: { flexWrap: "nowrap" } }, keyInp, p.api_key_masked ? h("button", { class: "sm ghost", onclick: () => { p.api_key_clear = true; keyInp.placeholder = "will be cleared on save"; } }, "Clear") : null), "never shown again after saving"),
+            field("…or key file", txt(p.api_key_file, (v) => (p.api_key_file = v), { placeholder: "/etc/llm-manager/api-key" })),
+            field("Effort", sel([["", "default"], "low", "medium", "high", "xhigh", "max"], p.effort || "", (v) => (p.effort = v))),
+            field("Max output tokens", num(p.max_tokens, (v) => (p.max_tokens = v))),
+            field("Timeout (s)", num(p.timeout, (v) => (p.timeout = v)), "local models may wait for the GPU"),
+            field("Extra headers", txt(p.headers, (v) => (p.headers = v), { placeholder: "Name: value; Other: value" }), "for gateways that need them"),
+            field("Capabilities", h("div", { class: "col" }, chk("Vision (can review images)", p.vision, (v) => (p.vision = v)),
+              p.provider === "anthropic" ? chk("Refusal fallback (server-side)", p.refusal_fallback, (v) => (p.refusal_fallback = v)) : null))));
+      }
+      draw();
+      return box;
+    },
+    connections() {
+      const c = clone(s.connections);
+      const st1 = h("span", { class: "small" }), st2 = h("span", { class: "small" });
+      return h("div", {}, h("div", { class: "card" }, h("div", { class: "grid g2" },
+        field("ComfyUI URL", h("div", { class: "row", style: { flexWrap: "nowrap" } }, txt(c.comfy_url, (v) => (c.comfy_url = v)), h("button", { class: "sm", onclick: async () => { const r = await API.post("/api/settings/test/comfy", { url: c.comfy_url }); st1.textContent = r.ok ? "✓ answering" : "✕ not answering (it starts when a render needs it)"; } }, "Test"), st1)),
+        field("llm-manager URL", h("div", { class: "row", style: { flexWrap: "nowrap" } }, txt(c.llm_manager_url, (v) => (c.llm_manager_url = v)), h("button", { class: "sm", onclick: async () => { const r = await API.post("/api/settings/test/manager", { url: c.llm_manager_url }); st2.textContent = r.ok ? `✓ ComfyUI ${r.comfyui}` : `✕ ${r.error}`; } }, "Test"), st2)),
+        field("GPU lock file", txt(c.gpu_lock_file, (v) => (c.gpu_lock_file = v)), "held for a whole render; add it to llm-manager's media_hold_files"),
+        field("Clip timeout (s)", num(c.clip_timeout_s, (v) => (c.clip_timeout_s = v))),
+        field("ComfyUI folder", txt(c.comfy_dir || "", (v) => (c.comfy_dir = v)), "its disk is watched; sound engines are used only when their models are already here"))), saveBar(() => save({ connections: c })));
+    },
+    models() {
+      const models = clone(s.models);
+      return h("div", {}, h("div", { class: "row", style: { marginBottom: "10px" } }, h("span", { class: "muted small" }, `Model lists from ${comfy.source === "comfyui" ? "ComfyUI" : "the model folders"}${comfy.cached_at ? `, read ${ago(comfy.cached_at)}` : ""}.`),
+        h("button", { class: "sm", onclick: async () => { await act(() => loadComfy(true), "Lists refreshed"); render(); } }, "Refresh from ComfyUI")),
+        modelsEditor(models, comfy, () => {}, { showClipType: true, presets: s.model_presets, onSavePreset: (m) => savePreset(m) }), saveBar(() => save({ models })));
+    },
+    render() { const r = clone(s.render); return h("div", {}, renderOptionsForm(r, () => {}, { comfy }), saveBar(() => save({ render: r }))); },
+    loras() {
+      const lib = clone(s.lora_library || {});
+      const list = comfy.loras || [];
+      const filter = h("input", { placeholder: "filter…", style: { width: "260px" } });
+      const table = h("table", { class: "shot-table" });
+      function draw() {
+        const q = filter.value.toLowerCase();
+        table.innerHTML = "";
+        table.append(h("tr", {}, ["LoRA", "Fits", "Trigger words", "Default strength", "Rating", "Notes"].map((t) => h("th", {}, t))));
+        for (const n of list.filter((x) => x.toLowerCase().includes(q))) {
+          const e = lib[n] = lib[n] || { engine: "any", triggers: "", default_strength: 1, notes: "", rating: "mature" };
+          const locked = comfy.lora_ratings?.[n]?.locked;
+          table.append(h("tr", {}, h("td", { class: "mono small", style: { maxWidth: "340px", wordBreak: "break-all" } }, n),
+            h("td", {}, sel([["any", "any"], ["qwen", "Qwen"], ["h3", "H3"]], e.engine, (v) => (e.engine = v))),
+            h("td", {}, txt(e.triggers, (v) => (e.triggers = v), { placeholder: "added to prompts" })),
+            h("td", { style: { width: "90px" } }, num(e.default_strength, (v) => (e.default_strength = v), { step: 0.05 })),
+            h("td", { style: { width: "150px" } }, locked ? h("span", { class: "badge warn", title: "its name marks it as for unlocked/NSFW output" }, "mature (fixed)") : sel([["mature", "Mature"], ["all_ages", "All ages"]], e.rating, (v) => (e.rating = v))),
+            h("td", {}, txt(e.notes, (v) => (e.notes = v)))));
+        }
+      }
+      filter.addEventListener("input", draw); draw();
+      return h("div", {}, h("div", { class: "notice", style: { marginBottom: "12px" } }, "All-ages films (any character under 18 or without an age) may only use LoRAs rated “All ages”. Unrated LoRAs count as mature."),
+        h("div", { class: "row", style: { marginBottom: "8px" } }, filter, h("span", { class: "muted small" }, `${list.length} LoRAs`)), h("div", { class: "card" }, table), saveBar(() => save({ lora_library: lib })));
+    },
+    presets() {
+      const p = clone(s.model_presets || {});
+      const box = h("div", { class: "col" });
+      const draw = () => { box.innerHTML = ""; if (!Object.keys(p).length) box.append(h("div", { class: "empty" }, "No presets yet. Save one from Settings → Models & LoRAs.")); for (const [k, m] of Object.entries(p)) box.append(h("div", { class: "card row" }, h("b", {}, k), h("span", { class: "muted small grow" }, `${short(m.keyframe?.unet)} · ${short(m.video_pass1?.unet)} · ${[...(m.keyframe?.loras || []), ...(m.video_pass1?.loras || [])].length} LoRAs`), h("button", { class: "sm danger", onclick: () => { delete p[k]; draw(); } }, "Delete"))); };
+      draw();
+      return h("div", {}, box, saveBar(() => save({ model_presets: p })));
+    },
+    prompts() {
+      const box = h("div", {});
+      API.get("/api/prompts").then((all) => {
+        const names = Object.keys(all); let cur = names[0];
+        const ta = h("textarea", { rows: 26, class: "mono", style: { fontSize: "12.5px" } });
+        const badge = h("span", { class: "badge" });
+        const pick = (n) => { cur = n; ta.value = all[n].text; badge.textContent = all[n].custom ? "edited" : "default"; badge.className = `badge ${all[n].custom ? "acc" : ""}`; };
+        box.append(h("div", { class: "row", style: { marginBottom: "10px" } }, sel(names, cur, pick), badge, h("div", { class: "grow" }),
+          h("button", { onclick: async () => { const r = await act(() => API.post(`/api/prompts/${cur}/reset`), "Back to the default (your copy is kept as .bak)"); all[cur] = r; pick(cur); } }, "Reset to default"),
+          h("button", { class: "primary", onclick: async () => { await act(() => API.put(`/api/prompts/${cur}`, { text: ta.value }), "Prompt saved"); all[cur] = { text: ta.value, custom: true }; pick(cur); } }, "Save prompt")),
+          h("div", { class: "muted small", style: { marginBottom: "8px" } }, "{{target_length}}, {{shot_length}}, {{max_shot}}, {{orientation}}, {{task}} and {{guide}} are filled in by the agent."), ta);
+        pick(cur);
+      });
+      return box;
+    },
+    agent() {
+      const a = clone(s.agent), p = clone(s.previews);
+      return h("div", {}, h("div", { class: "card" }, h("h2", {}, "Agent"), h("div", { class: "grid g4" },
+        field("Default run mode", sel([["autonomous", "Autonomous"], ["pause_after_keyframes", "Pause after keyframes"], ["pause_after_plan_and_keyframes", "Pause after plan and keyframes"]], a.run_mode, (v) => (a.run_mode = v))),
+        field("Keyframe review", chk("vision LLM reviews keyframes", a.review_keyframes, (v) => (a.review_keyframes = v))),
+        field("Redo tries per keyframe", num(a.max_redo, (v) => (a.max_redo = v), { min: 0, max: 5 })),
+        field("Hint length", num(a.hint_words, (v) => (a.hint_words = v)), "inputs shorter than this many words are expanded into a story"))),
+        h("div", { class: "card" }, h("h2", {}, "Keep the computer responsive"),
+          h("p", { class: "muted small" }, "A ComfyUI job starts only when there is at least this much free disk (on the disks with projects, data and ComfyUI) and available RAM. Otherwise the project pauses with a message and Resume carries on. While a job runs, our job is interrupted if either drops below half of these."),
+          h("div", { class: "grid g4" },
+            field("Minimum free disk (GB)", num(a.min_free_disk_gb ?? 30, (v) => (a.min_free_disk_gb = v), { min: 5, max: 2000 })),
+            field("Minimum available RAM (GB)", num(a.min_free_ram_gb ?? 8, (v) => (a.min_free_ram_gb = v), { min: 2, max: 512 })))),
+        h("div", { class: "card" }, h("h2", {}, "Live previews"), previewSettings(p)), saveBar(() => save({ agent: a, previews: p })));
+    },
+    dashboard() {
+      const d = clone(s.dashboard);
+      return h("div", {}, h("div", { class: "card" }, h("div", { class: "grid g3" },
+        field("Host", txt(d.host, (v) => (d.host = v)), "127.0.0.1 = this machine only"), field("Port", num(d.port, (v) => (d.port = v))),
+        field("Access token", txt(d.token, (v) => (d.token = v), { type: "password" }), "required when the host is not 127.0.0.1")),
+        h("p", { class: "muted small" }, "Host and port take effect when the dashboard restarts.")), saveBar(async () => { await save({ dashboard: d }); if (d.token) { API.token = d.token; localStorage.setItem("mmToken", d.token); } }));
+    },
+  };
+  async function savePreset(m) {
+    const name = h("input", { placeholder: "e.g. cartoon kids" });
+    modal("Save model preset", field("Name", name), [["Save", async () => { const p = { ...(s.model_presets || {}), [name.value.trim()]: m }; await save({ model_presets: p }, "Preset saved"); }, "primary"]]);
+  }
+  function render() { body.innerHTML = ""; body.append(views[section]()); }
+  render();
+});
+
+// ================================================================================ boot
+(async function boot() {
+  connectEvents();
+  refreshStatus(); setInterval(refreshStatus, 10000);
+  try { await loadDefaults(); } catch (e) { /* token prompt */ }
+  render();
+})();

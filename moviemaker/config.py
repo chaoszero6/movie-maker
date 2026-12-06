@@ -1,0 +1,357 @@
+"""Settings: defaults <- .env <- data/settings.json (what the dashboard saves).
+
+The dashboard owns the settings. `.env` only seeds the first run and fills in values the UI never set.
+API keys live in data/settings.json (mode 0600) and leave this module only masked (see `public()`).
+"""
+from __future__ import annotations
+
+import copy
+import json
+import os
+import re
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+PROJECTS = ROOT / "projects"
+PROMPTS_DEFAULT = ROOT / "prompts"
+PROMPTS_USER = DATA / "prompts"
+SETTINGS_FILE = DATA / "settings.json"
+
+STAGES = ("character", "location", "keyframe", "video_pass1", "video_pass2")
+IMAGE_STAGES = ("character", "location", "keyframe")
+RUN_MODES = ("autonomous", "pause_after_keyframes", "pause_after_plan_and_keyframes")
+CLIP_MODES = ("auto", "i2va", "fl2va", "ref2va", "t2va")
+
+_lock = threading.RLock()
+
+
+def read_env(path: Path = ROOT / ".env") -> dict[str, str]:
+    """KEY=VALUE lines; an unquoted value loses a trailing '  # comment'. Real environment variables win."""
+    out: dict[str, str] = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key, value = key.strip(), value.strip()
+            if value[:1] in "\"'" and value[-1:] == value[:1] and len(value) >= 2:
+                value = value[1:-1]
+            else:
+                value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+            out[key] = value
+    for key in list(out):
+        if key in os.environ:
+            out[key] = os.environ[key]
+    return out
+
+
+def _env_bool(v: str | None, default: bool) -> bool:
+    if v is None or v == "":
+        return default
+    return v.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _num(v, default, cast=float):
+    try:
+        return cast(v) if v not in (None, "") else default
+    except ValueError:
+        return default
+
+
+QWEN_UNET = "qwen-image-2.1-UC-int8_convrot.safetensors"
+H3_UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
+H3_TURBO = "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
+QWEN_TURBO = "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors"
+
+
+def default_render() -> dict:
+    """Render options of one project (the 'final' preset values)."""
+    return {
+        "quality": "final",
+        "orientation": "16:9",          # 16:9 | 9:16 | custom
+        "custom_width": 1280, "custom_height": 720,
+        "pass1_resolution": "768p",     # 480p | 544p | 768p | custom (custom = custom_width x custom_height)
+        "pass1_steps": 20, "sampler": "res_multistep", "scheduler": "simple",
+        "pass2_enabled": True, "pass2_scale": 1.0, "pass2_steps": 4, "pass2_denoise": 0.35,
+        "pass2_inherit_loras": True,    # pass 2 runs on pass 1's LoRA chain plus its own stack (as the workflow does)
+        "ref_image_size": "match",      # match | max
+        "seed_mode": "fixed", "base_seed": 1234,
+        "target_length_s": 60, "shot_length_s": 5.0, "max_shot_length_s": 10.0,
+        "clip_mode": "auto",
+        "keyframe_size": "auto",        # auto (~1 MP, film aspect) | pass1 | final | custom
+        "keyframe_width": 1344, "keyframe_height": 768,
+        "qwen_steps": 30, "qwen_cfg": 4.0, "qwen_sampler": "euler", "qwen_scheduler": "simple",
+        "qwen_turbo": False,            # add the Qwen turbo LoRA (settings.models.qwen_turbo_lora) to every image stage
+        "qwen_ref_resolution": 1024,
+        "qwen_negative": "blurry, deformed face, asymmetric eyes, extra fingers, extra limbs, plastic skin, "
+                         "low quality, watermark, text, logo, duplicate person",
+        "keyframe_candidates": 1,
+        "audio": "keep",                # keep | mute | music
+        "music_file": "", "music_volume": 0.35,
+        "output_resize": "none",        # none | 1080p | 4k
+        "codec": "libx264", "crf": 18,
+        "transition": "cut", "crossfade_s": 0.5,
+        "title_card": False, "title_card_s": 2.5,
+    }
+
+
+QUALITY_PRESETS = {
+    "draft": {"pass1_resolution": "480p", "pass1_steps": 12, "pass2_enabled": False, "qwen_steps": 8,
+              "qwen_cfg": 1.0, "qwen_turbo": True, "keyframe_size": "pass1", "quality": "draft"},
+    "final": {k: default_render()[k] for k in ("pass1_resolution", "pass1_steps", "pass2_enabled", "qwen_steps",
+                                                "qwen_cfg", "qwen_turbo", "keyframe_size")} | {"quality": "final"},
+}
+
+
+def _image_models() -> dict:
+    return {"unet": QWEN_UNET, "clip": "qwen3vl_8b_bf16.safetensors", "clip_type": "qwen_image",
+            "vae": "qwen_image_2.1_vae_bf16.safetensors", "loras": []}
+
+
+def default_sound() -> dict:
+    """The film's sound: H3's own track plus music, narration and sound-effect layers placed on the timeline.
+    A layer is anchored to a shot (`shot` + `offset` seconds into it), so it stays in sync when shots change."""
+    return {
+        "video": {"mode": "full", "volume": 1.0},     # full | dialogue (voices only) | effects (no voices) | off
+        "music": [],          # {id, file, shot|None (film start), offset, length_s|None (to the end), volume, fade_in,
+                              #  fade_out, loop}
+        "narration": [],      # {id, shot, offset, text, voice, lang, speed, file (an uploaded recording), volume}
+        "sfx": [],            # {id, shot, offset, file | prompt + duration (generated), match_picture, volume}
+        "revoice": [],        # {shot, ref (a voice to match), ref_text, text}: the shot's speech said again in that voice
+        "duck": {"enabled": True, "amount_db": 12.0},   # music dips under dialogue and narration
+        "narration_ducks_video_db": 6.0,                 # H3's own sound dips under narration
+        "loudnorm": True,
+    }
+
+
+def default_models(env: dict | None = None) -> dict:
+    env = env or {}
+    h3_unet = env.get("H3_UNET") or H3_UNET
+    return {
+        "character": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
+        "location": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
+        "keyframe": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
+        "video_pass1": {"unet": h3_unet, "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "clip_type": "minimax",
+                        "vae": "minimax_h3_video_vae_fp16.safetensors",
+                        "audio_vae": "minimax_h3_audio_vae_fp32.safetensors", "loras": []},
+        "video_pass2": {"unet": h3_unet, "upscaler": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+                        "loras": [{"name": H3_TURBO, "strength": 1.0, "enabled": True}]},
+        "qwen_turbo_lora": {"name": QWEN_TURBO, "strength": 1.0},
+        # sound: voice separation (dialogue-only / effects-only), generated sound effects, narration voices
+        "sound": {"separator": "MelBandRoformer_fp16.safetensors",
+                  "sfx_model": "mmaudio_large_44k_v2_fp16.safetensors",
+                  "sfx_vae": "mmaudio_vae_44k_fp16.safetensors",
+                  "sfx_synchformer": "mmaudio_synchformer_fp16.safetensors",
+                  "sfx_clip": "apple_DFN5B-CLIP-ViT-H-14-384_fp16.safetensors",
+                  "sfx_steps": 25, "sfx_cfg": 4.5,
+                  "tts_voice": "voices_examples/female/female_01.wav", "tts_lang": "English",
+                  "revoice_passes": 1},
+    }
+
+
+def default_settings(env: dict | None = None) -> dict:
+    env = read_env() if env is None else env
+    manager = env.get("LLM_MANAGER_URL") or "http://127.0.0.1:8600"
+    profiles = {
+        "claude": {"provider": "anthropic", "base_url": env.get("LLM_CLAUDE_BASE_URL", ""),
+                   "model": env.get("LLM_CLAUDE_MODEL") or "claude-opus-5-5",
+                   "api_key": env.get("LLM_CLAUDE_API_KEY") or env.get("ANTHROPIC_API_KEY", ""),
+                   "api_key_file": "", "vision": True, "effort": "high", "max_tokens": 32000,
+                   "timeout": 900, "refusal_fallback": True},
+        "local": {"provider": "openai", "base_url": env.get("LLM_LOCAL_BASE_URL") or manager.rstrip("/") + "/v1",
+                  "model": env.get("LLM_LOCAL_MODEL") or env.get("LOCAL_LLM_MODEL") or "current",
+                  "api_key": env.get("LLM_LOCAL_API_KEY", ""),
+                  "api_key_file": env.get("LLM_LOCAL_API_KEY_FILE") or env.get("LLM_MANAGER_KEY_FILE")
+                  or "/etc/llm-manager/api-key",
+                  "vision": _env_bool(env.get("LLM_LOCAL_VISION"), False), "effort": "", "max_tokens": 16000,
+                  "timeout": 1800, "refusal_fallback": False},
+    }
+    cloud_url = env.get("LLM_CLOUD_BASE_URL") or env.get("CLOUD_LLM_BASE_URL")
+    if cloud_url:
+        profiles["cloud"] = {"provider": "openai", "base_url": cloud_url,
+                             "model": env.get("LLM_CLOUD_MODEL") or env.get("CLOUD_LLM_MODEL", ""),
+                             "api_key": env.get("LLM_CLOUD_API_KEY") or env.get("CLOUD_LLM_API_KEY", ""),
+                             "api_key_file": "", "vision": _env_bool(env.get("LLM_CLOUD_VISION"), False),
+                             "effort": "", "max_tokens": 16000, "timeout": 900, "refusal_fallback": False,
+                             "headers": env.get("LLM_CLOUD_HEADERS") or env.get("CLOUD_LLM_HEADERS", "")}
+    for prof in profiles.values():
+        prof.setdefault("headers", "")
+    if profiles["claude"]["api_key"]:
+        planner = "claude"
+    elif "cloud" in profiles and profiles["cloud"]["api_key"]:
+        planner = "cloud"
+    else:
+        planner = "local"
+    planner = env.get("PLANNER_PROFILE") or planner
+    reviewer = env.get("REVIEWER_PROFILE") or (planner if profiles.get(planner, {}).get("vision") else "")
+    return {
+        "connections": {
+            "comfy_url": env.get("COMFY_URL") or "http://127.0.0.1:8188",
+            "llm_manager_url": manager,
+            "gpu_lock_file": env.get("GPU_LOCK_FILE") or str(DATA / "gpu.lock"),
+            "clip_timeout_s": int(_num(env.get("CLIP_TIMEOUT"), 7200, int)),
+            "comfy_dir": env.get("COMFY_DIR") or "/opt/comfyui/ComfyUI",
+        },
+        "llm": {"profiles": profiles, "planner": planner, "reviewer": reviewer},
+        "models": default_models(env),
+        "render": default_render(),
+        "model_presets": {},
+        "lora_library": {},
+        "previews": {"enabled": True, "max_resolution": 640, "preview_frames": 8, "preview_fps": 8,
+                     "jpeg_quality": 80},
+        "agent": {"run_mode": "pause_after_keyframes", "review_keyframes": True, "max_redo": 2,
+                  "hint_words": 120, "min_free_disk_gb": 30, "min_free_ram_gb": 8},
+        "dashboard": {"host": env.get("DASHBOARD_HOST") or "127.0.0.1",
+                      "port": int(_num(env.get("DASHBOARD_PORT"), 8620, int)),
+                      "token": env.get("DASHBOARD_TOKEN", "")},
+    }
+
+
+def _merge(base, over):
+    """Deep merge: dicts merge, everything else (lists included) is replaced."""
+    if isinstance(base, dict) and isinstance(over, dict):
+        out = dict(base)
+        for k, v in over.items():
+            out[k] = _merge(base.get(k), v) if k in base else copy.deepcopy(v)
+        return out
+    return copy.deepcopy(over)
+
+
+def load() -> dict:
+    """The effective settings. Profiles saved in the UI replace the seeded ones wholesale."""
+    with _lock:
+        base = default_settings()
+        saved = {}
+        if SETTINGS_FILE.is_file():
+            try:
+                saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                saved = {}
+        merged = _merge(base, saved)
+        if "llm" in saved and "profiles" in saved["llm"]:
+            defaults = merged["llm"]["profiles"]
+            merged["llm"]["profiles"] = copy.deepcopy(saved["llm"]["profiles"])
+            for name, prof in merged["llm"]["profiles"].items():
+                prof.setdefault("headers", defaults.get(name, {}).get("headers", ""))
+        return merged
+
+
+def save(settings: dict) -> None:
+    with _lock:
+        DATA.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_FILE.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, SETTINGS_FILE)
+        os.chmod(SETTINGS_FILE, 0o600)
+
+
+def parse_headers(text: str) -> dict[str, str]:
+    """'Name: value; Other: value' (or one per line) → {Name: value, ...}."""
+    out = {}
+    for part in re.split(r"[;\n]", text or ""):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            if k.strip():
+                out[k.strip()] = v.strip()
+    return out
+
+
+def mask(key: str) -> str:
+    if not key:
+        return ""
+    return (key[:3] + "…" + key[-4:]) if len(key) > 10 else "…" + key[-2:]
+
+
+def public(settings: dict) -> dict:
+    """Settings for the browser: every API key masked, never sent in full."""
+    out = copy.deepcopy(settings)
+    for p in out["llm"]["profiles"].values():
+        key = p.pop("api_key", "")
+        p["api_key_masked"] = mask(key)
+        p["has_key"] = bool(key) or bool(p.get("api_key_file"))
+    return out
+
+
+def apply_update(current: dict, update: dict) -> dict:
+    """Merge a settings update from the browser. A profile's api_key is changed only when the browser sends
+    a new one (`api_key`) or asks to clear it (`api_key_clear`); the masked value it was shown is ignored."""
+    new = _merge(current, {k: v for k, v in update.items() if k != "llm"})
+    if "llm" in update:
+        llm = update["llm"]
+        new["llm"]["planner"] = llm.get("planner", current["llm"]["planner"])
+        new["llm"]["reviewer"] = llm.get("reviewer", current["llm"]["reviewer"])
+        if "profiles" in llm:
+            # The Settings page sends every profile (profiles_complete): one it leaves out was deleted. Any other
+            # caller changes only the profiles and fields it names; the rest are kept.
+            complete = bool(llm.get("profiles_complete"))
+            profiles = {} if complete else copy.deepcopy(current["llm"]["profiles"])
+            for name, p in llm["profiles"].items():
+                name = re.sub(r"[^a-zA-Z0-9_-]", "", name)[:40]
+                if not name:
+                    continue
+                old = current["llm"]["profiles"].get(p.get("_old_name") or name, {})
+                clean = dict(old) | {k: v for k, v in p.items() if k not in ("api_key_masked", "has_key",
+                                                                             "api_key_clear", "_old_name")}
+                if p.get("api_key_clear"):
+                    clean["api_key"] = ""
+                elif not p.get("api_key"):
+                    clean["api_key"] = old.get("api_key", "")
+                profiles[name] = clean
+            new["llm"]["profiles"] = profiles
+    for section in ("lora_library", "model_presets"):     # whole-object sections: the browser sends all of it
+        if section in update:
+            new[section] = copy.deepcopy(update[section])
+    for stage in STAGES:
+        if stage in update.get("models", {}) and "loras" in update["models"][stage]:
+            new["models"][stage]["loras"] = copy.deepcopy(update["models"][stage]["loras"])
+    return new
+
+
+def api_key(profile: dict) -> str:
+    if profile.get("api_key"):
+        return profile["api_key"]
+    path = profile.get("api_key_file")
+    if path:
+        try:
+            return Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+# ----------------------------------------------------------------------------------------------- prompt files
+PROMPT_NAMES = ("planner", "shot_prompt_guide", "reviewer", "hint", "content_check", "director", "fix_planner")
+
+
+def prompt_text(name: str) -> str:
+    if name not in PROMPT_NAMES:
+        raise KeyError(name)
+    user = PROMPTS_USER / f"{name}.md"
+    if user.is_file():
+        return user.read_text(encoding="utf-8")
+    return (PROMPTS_DEFAULT / f"{name}.md").read_text(encoding="utf-8")
+
+
+def prompt_is_custom(name: str) -> bool:
+    return (PROMPTS_USER / f"{name}.md").is_file()
+
+
+def save_prompt(name: str, text: str) -> None:
+    if name not in PROMPT_NAMES:
+        raise KeyError(name)
+    PROMPTS_USER.mkdir(parents=True, exist_ok=True)
+    (PROMPTS_USER / f"{name}.md").write_text(text, encoding="utf-8")
+
+
+def reset_prompt(name: str) -> None:
+    """Back to the shipped default. The user's copy is kept as a .bak beside it, never deleted."""
+    if name not in PROMPT_NAMES:
+        raise KeyError(name)
+    user = PROMPTS_USER / f"{name}.md"
+    if user.is_file():
+        user.replace(user.with_suffix(".md.bak"))

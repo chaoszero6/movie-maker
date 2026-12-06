@@ -1,316 +1,147 @@
-# Movie Maker — MiniMax H3 ref2va Story-to-Film Agent
+# Movie Maker
 
-Turns a story into a film. A **local LLM** writes a clip-by-clip
-**MiniMax-H3 ref2va (full-reference)** production plan into a story folder; a
-generic pipeline then generates the reference images, renders every clip in
-ComfyUI, and stitches the result. A **cloud LLM** operator runs those scripts
-for you without ever being shown the story or the plan. All settings live in
-`.env`.
+Story or hint in, film out. An LLM writes the story (from a hint) and the shot plan. **Qwen Image 2.1** draws the
+character sheets, location plates and a start keyframe for every shot. **MiniMax H3** (2-pass, in ComfyUI) animates
+each shot with sound. ffmpeg assembles `<Film Title>.mp4`. A web dashboard runs and edits everything, including a
+review editor where you comment on the finished film's timeline and only the frames you flag are regenerated.
 
-## How it fits together
-
-```text
-story.txt
-   │  write_plan.py   local LLM (LOCAL_LLM_*, effort) -> movie.json, validated
-   │  render_batch.sh ComfyUI: images -> clips -> film.mp4, detached
-   │  agent.py        cloud LLM (CLOUD_LLM_*) that runs the two steps above
-   ▼
-stories/<slug>/
-   story.txt      the story, verbatim
-   plan/          the plan's parts: bible.json, structure.json, clips_bNNN.json  (write_plan.py)
-   movie.json     the production plan (movie.schema.json)
-   refs/          reference images/audio — user-supplied, or generated from plates[]
-   frames/        clip_NNN_last.png anchors              (pipeline output)
-   clips/         clip_NNN.mp4, film.mp4                 (pipeline output)
-   render.log     progress of the detached render        (pipeline output)
-```
-
-A story folder holds **data only**. The scripts in this directory are generic
-and shared by every story; each takes the story folder as its argument.
-
-| File | Role |
-|---|---|
-| `.env` | **All settings**: ComfyUI, GPU handover, local LLM + effort, cloud LLM, MiniMax API |
-| `.env.example` | The same settings without the secrets: copy to `.env` and fill in the empty values |
-| `config.py` | Loads `.env` for every script (a real environment variable overrides the file) |
-| `agent.py` | **Cloud-LLM operator**: runs the pipeline through five tools; cannot read the story or the plan |
-| `write_plan.py` | **Local-LLM planner**: story → plan parts → `stories/<slug>/movie.json`, each part validated and auto-repaired |
-| `llm.py` | Small OpenAI-compatible chat client used by both |
-| `movie-maker-preset/` | DSH bundle declaring the `movie-maker` agent preset; also the source of the planning rules `write_plan.py` uses |
-| `movie.schema.json` | JSON Schema for `movie.json` |
-| `example.movie.json` | Worked two-clip example (continuity + wardrobe state tracking) |
-| `check_plan.py` | Validates a plan: schema, 17n+5 grid, `<Picture N>` numbering, anchor chain, referenced files |
-| `render_batch.sh` | **What the agent runs.** Detached batch: GPU handover → ComfyUI → `make_film.py` → GPU hand-back |
-| `make_film.py` | The pipeline: images → clips → assembly, all resumable |
-| `make_plates.py` | Stage 1: generates the missing `plates[]` images (Qwen Image 2.1) |
-| `render_movie.py` | Stage 2/3: renders the clips with the first-frame lock and stitches them |
-| `generate.py` | Alternative stage 2: MiniMax hosted H3 API instead of ComfyUI (`make_film.py --direct`) |
-| `start_generation.py` | Old entry point; now forwards to `make_film.py --only clips --only assemble` |
-| `comfyui/` | Workflow templates: `minimax_h3_ref2va_generic.json` (video), `qwen_image_t2i_generic.json` (plates) |
-
-## Configuration (`.env`)
-
-| Group | Variables | Used by |
-|---|---|---|
-| Stories | `STORIES_DIR` | `write_plan.py`, `agent.py` |
-| ComfyUI | `COMFY_URL`, `COMFY_SERVICE`, `COMFY_DIR`, `COMFY_START_TIMEOUT`, `VIDEO_RESOLUTION_MP`, `VIDEO_STEPS`, `VIDEO_LOCK`, `VIDEO_REF_SIZE`, `VIDEO_TURBO_LORA`, `VIDEO_TURBO_STRENGTH`, `CLIP_TIMEOUT` | `render_batch.sh`, `make_film.py`, `render_movie.py`, `make_plates.py` |
-| GPU handover | `GPU_STOP_UNITS`, `GPU_START_UNITS`, `GPU_MIN_FREE_MB` | `render_batch.sh` |
-| Local LLM (story → JSON) | `LOCAL_LLM_BASE_URL`, `LOCAL_LLM_MODEL`, `LOCAL_LLM_API_KEY`, `LOCAL_LLM_EFFORT`, `LOCAL_LLM_MAX_TOKENS`, `LOCAL_LLM_THINKING_BUDGET`, `LOCAL_LLM_TIMEOUT`, `LOCAL_LLM_SERVICE`, `LOCAL_LLM_START_TIMEOUT`, `PLAN_ATTEMPTS`, `DEFAULT_ASPECT_RATIO` | `write_plan.py` |
-| Cloud LLM (operator) | `CLOUD_LLM_BASE_URL`, `CLOUD_LLM_MODEL`, `CLOUD_LLM_API_KEY`, `CLOUD_LLM_EFFORT`, `CLOUD_LLM_HEADERS`, `CLOUD_LLM_TIMEOUT` | `agent.py` |
-| MiniMax hosted API | `MINIMAX_API_KEY`, `MINIMAX_API_BASE`, `H3_MODEL`, `H3_RESOLUTION` | `generate.py` (`--direct`) |
-
-Both LLM endpoints are OpenAI-compatible chat-completions APIs; the cloud one
-must support tool calling. A variable set in the real environment overrides
-`.env` for that run; a variable set to nothing (`COMFY_SERVICE=`) switches that
-feature off. Command-line options override both. `.env` holds API keys — keep it private.
-
-## Using the agent (`agent.py`)
+## Run
 
 ```bash
-cd /root/temp/movie-maker
-python3 agent.py "make a film from /path/to/story.txt"
-
-# title, aspect ratio and how to film it go in the same sentence
-python3 agent.py "make a film from /path/to/story.txt titled My Film, vertical, use only close-ups and three-quarter shots"
-
-python3 agent.py "status of stories/my-film"          # progress of a render
-python3 agent.py "redo stories/my-film from clip 2"   # re-render clip 2 onward
-python3 agent.py                                      # chat mode
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env          # optional: first-run defaults; everything is editable in the dashboard
+.venv/bin/python -m moviemaker serve        # http://127.0.0.1:8620
 ```
 
-The film appears at `stories/<slug>/clips/film.mp4`; progress is in
-`stories/<slug>/render.log`. A story that already has a plan is not re-planned
-unless you tell the operator to overwrite it. `sample_story.txt` is a
-three-paragraph story for a quick end-to-end test.
-
-1. Save your story as a text file. You can mark its own structure — a
-   `# SCENE` / `## SCENE` heading starts a scene, a `-`/`*`/`•` or `1.` line
-   starts a beat — or leave it as plain text and the planner splits it into
-   scenes and beats for you. The story is split into **beats** (the smallest
-   units of story) grouped into **scenes**; each beat becomes one or more
-   clips, paced slowly so every moment is shown. Give the operator the file's
-   **path** — don't paste the story.
-2. The operator calls `write_plan`: the local model writes the plan part by
-   part (film bible, then the scene/beat structure, then one beat at a time),
-   each part is validated and repaired, and the parts are combined into
-   `stories/<slug>/movie.json`. Anything you say about *how* to film it (shot
-   sizes, framing, camera, lighting, mood, pacing) is passed to the local model
-   as directing notes, applied to every clip, and saved in
-   `stories/<slug>/direction.txt`.
-3. The operator calls `start_render` (`render_batch.sh`), reports the story
-   folder, film path and log path, and stops. Ask it for status later.
-
-The operator's only tools are `write_plan`, `check_plan`, `start_render`,
-`render_status` and `list_stories`. Each returns paths, counts and status
-lines; none returns file contents, so the cloud model never receives the story
-or `movie.json`. Your own face images, opening frame or voice audio go in
-`stories/<slug>/refs/` before the plan is written (create the folder, add
-`story.txt` and `refs/`, then point the operator at the folder).
-
-Without the cloud operator, the same two steps by hand:
+Command line, without the dashboard:
 
 ```bash
-python3 write_plan.py ~/tales/silver-watch.txt --aspect-ratio 9:16 \
-        --direction "use only close-up and 3/4 shots"
-bash render_batch.sh stories/silver-watch
+python -m moviemaker new "a hint or a story" [--file story.txt] [--title T] [--mode autonomous]
+                         [--quality draft|final] [--orientation 9:16] [--length 60] [--planner claude] [--dry-run]
+python -m moviemaker run <project> [--until plan|keyframes]
+python -m moviemaker approve <project> plan|keyframes
+python -m moviemaker status [<project>]
 ```
 
-`write_plan.py` writes the plan in parts, so a long story never has to fit in
-one model response:
+`--dry-run` plans the film, then writes every ComfyUI graph to `projects/<id>/work/dry-run/` without queuing.
 
-| Part | File | Model calls |
-|---|---|---|
-| Film bible: master style, characters, plates | `stories/<slug>/plan/bible.json` | 1 |
-| Story structure: scenes → beats | `stories/<slug>/plan/structure.json` | 0 (parsed from markup) or 1 (model-derived) |
-| Clip(s) of each story beat | `stories/<slug>/plan/clips_bNNN.json` | 1 per beat |
-| Combined plan | `stories/<slug>/movie.json` | none |
+## Pipeline
 
-Each part is validated as soon as it is written and repaired by the model if
-needed (`PLAN_ATTEMPTS` per part). A run that stops half-way resumes from the
-parts on disk; `--force`, or any change to the story or settings, starts over.
-If the model spends its whole token budget thinking, that part is retried at
-the next lower effort (`xhigh` → `high` → `medium` → `low`) and the rest of the
-plan continues at that level.
+1. **Story**: a hint (under `hint_words` words) is expanded into a story.
+2. **Plan**: the cast (each with an age), locations, style, scenes and shots, checked by rules (H3's 5+17n frame grid,
+   ids, at most 16 references per keyframe, continuity only inside a scene).
+3. **Rating** from the cast: *all-ages* unless every character is 18 or over. All-ages films get a content check on
+   every prompt and may only use LoRAs rated all-ages. A minor in sexual content is refused, and the refusal sticks.
+4. **References**: character sheets and location plates (Qwen 2.1).
+5. **Keyframes**: one start frame per shot from the references (Qwen 2.1 with `<imageN>` references). An optional
+   vision LLM reviews each one and redoes the failures.
+6. **Clips**: H3 per shot. In hybrid mode a shot is i2va from its keyframe, or fl2va into the next shot's keyframe
+   when it is marked continuous. Pass 2 (latent upscale + turbo refine) is optional.
+7. **Review fixes**: patches and trims from the review editor (below).
+8. **Sound** (only when the film has sound layers): each clip's voices are separated from its other sounds
+   (MelBandRoFormer), narration is spoken by OmniVoice (a designed voice, a copied voice, or a library voice),
+   sound effects come from MMAudio (optionally following the shot's picture), and re-voiced shots are made.
+9. **Film**: `<Film Title>.mp4` plus a poster. A new assembly never overwrites an old one: it writes ` (2)`, ` (3)`, …
 
-Two `.env` settings bound each model response: `LOCAL_LLM_MAX_TOKENS` (thinking
-plus answer; at or above the server's context window it means "everything the
-prompt leaves free") and `LOCAL_LLM_THINKING_BUDGET` (the most tokens the model
-may think before it must answer; `0` = no limit, which lets some models think
-until the cap and never answer). A reply that fails validation is kept in
-`stories/<slug>/plan/rejected_<part>.txt` for inspection.
+Run modes: `autonomous`, `pause_after_keyframes`, and `pause_after_plan_and_keyframes` (approve the plan, then
+the keyframes). Everything is resumable. An edit makes stale only what depends on it, and the dashboard says what
+will be redone before you apply a change.
 
-### DSH preset (alternative front end)
+## Review editor (Project → Review film)
 
-The `movie-maker` preset does the same job inside DeepSeek Harness with a
-single model: paste the story, answer its questions, and it creates the story
-folder, writes and validates `movie.json`, then launches `render_batch.sh` as
-its last action. The bundle is installed with the harness plugin manager
-(already done if the `preset-movie-maker` row shows as activated). The preset's
-prompt is read when a session starts, so restart the session after editing
-`movie-maker-preset/cordis.patch.yml`.
+- A player with frame stepping, playback speed and loop-selection.
+- A zoomable timeline with tracks for the film strip, the shots (with their clip mode and any patches), the
+  final mix, and one row per sound source: dialogue, the clips' own effects, narration, sound effects and music,
+  each with its items labelled. Click an item (a narration line, an effect, a shot's dialogue) to select exactly
+  its stretch and point a comment at it. Your comments are shown on that row.
+- Drag on the timeline (or press `I` / `O`) to select a stretch, press `C`, and write what is wrong. Give the
+  comment a category, and say whether it is about the picture, the sound or both. Each comment records which shots
+  and which frames of their clips it covers.
+- **Plan fixes**: the planner LLM reads the comments, the shots' prompts and frames grabbed from the film (when the
+  profile has vision), and proposes the smallest fix for each comment:
+  - **patch**: regenerate frames *a–b* of one clip only. The stretch is widened to a valid H3 length (5+17n, at
+    least 22 frames) and rendered as fl2va between the clip's own frames at both ends, so it joins seamlessly. Then
+    it is spliced back in. *Keep* chooses new picture and sound, new picture with the old sound, or new sound only.
+  - **trim**: cut frames out, with no rendering.
+  - **reshoot** or **new keyframe**: rewrite that shot's prompt and render just that shot again.
+  - **sound**: change one sound layer (volume, timing, words, effect, or drop it); only that layer is made again.
+  - **re-voice**: say a shot's lines again in the voice from another shot; the picture stays.
+- You can edit every proposed fix (frames, prompt, keep), switch it off or watch its stretch, then **Run**. Only those
+  frames or shots are rendered, and the film is reassembled.
 
-## Running the pipeline by hand
+## Sound (Project → Sound)
 
-```bash
-python3 check_plan.py stories/<slug>            # validate the plan
+- **Sound from the clips**: everything H3 made, dialogue only, effects only (for narration-led films), or off.
+- **Music**: uploaded tracks, each starting at a shot plus an offset, with volume, fades, length and loop. Music
+  dips under dialogue and narration.
+- **Narration**: lines anchored to shots. The voice is designed (gender, age including child, pitch, whisper,
+  accent), copied from an uploaded recording or a stretch of a clip (its words are transcribed by llm-manager's
+  whisper when left empty), a library voice, or your own recording. Child and teenage voices are not used in
+  adult-rated films.
+- **Sound effects**: described in words (MMAudio) or uploaded files.
+- **Re-voice a shot**: when a character sounds different from one shot to the next, the shot's lines are said
+  again, with the same words and timing, in the voice from another shot. Only the sound changes.
+- One ffmpeg pass mixes everything after the picture is assembled, with ducking and loudness normalisation.
+  Only stale sounds are made again. A sound engine is used only when its model files are already on disk:
+  nothing is downloaded.
 
-bash render_batch.sh stories/<slug>             # detached, with GPU handover (what the agent runs)
-tail -f stories/<slug>/render.log               # last line when finished: === batch end (exit N) ===
+## Guides (Guides page)
 
-python3 make_film.py stories/<slug>             # inline, ComfyUI already running
-python3 make_film.py stories/<slug> --comfy-dir ~/ComfyUI    # start ComfyUI if it is down
-python3 make_film.py stories/<slug> --only images            # one stage (images | clips | assemble)
+Markdown files of instructions for the writer (`data/guides/`): title, description (when to use it), rating,
+the steps it applies to (story, plan, shots, director chat, review fixes) and tags. A film uses a guide for the
+whole film, or puts it in its scene pool, and the planner assigns it to the scenes it fits; the plan editor
+shows each scene's guides. Import as many `.md` files as you like (drag and drop works). Adult guides are used
+only when every character is 18 or older with a stated age. Archiving moves a guide to `data/guides/archive/`.
+
+## Dashboard
+
+- **Projects**: status, rating, queue position and thumbnail. One GPU worker runs projects one after another.
+- **New film**: the story or hint, run mode, the planner and reviewer LLMs, every render option up front (quality
+  preset, orientation, resolution, 2-pass, steps, shot lengths, clip mode, seeds, keyframe options, audio and music,
+  transitions, codec, title card), and a live summary of the output size, number of shots and GPU time. It also has
+  **Models & LoRAs** for all five stages: character sheets, location plates, keyframes, video pass 1 and video
+  pass 2.
+- **Project**: a stepper; a live preview of the image or clip being sampled (step, sigma, ETA); a story editor;
+  a plan editor (cast and ages, locations, every shot's prompts, timing, continuity, per-shot mode, seed, pass 2 and
+  models); image galleries (approve, pick a candidate, regenerate with other models, upload your own); clips
+  (render again); the film; per-project settings; a director chat (plain-language edits, shown before they apply);
+  and the log.
+- **Settings**:
+  - LLM profiles (Anthropic or OpenAI-compatible: base URL, model list, masked API key or key file, effort,
+    vision, extra headers, a Test button), and which profiles plan and review;
+  - connections;
+  - default models and LoRAs, and saved model presets;
+  - the LoRA library (engine, trigger words, default strength, rating);
+  - render defaults; prompt editors (reset keeps your copy as `.bak`); agent and preview options;
+  - the dashboard host, port and token.
+
+Settings are saved to `data/settings.json` (mode 0600). API keys never go back to the browser in full. The
+dashboard listens on 127.0.0.1, and needs a token before it can listen anywhere else.
+
+## Progress and safety
+
+A progress panel sits at the bottom of every page. It shows the film being made, its stage, an overall
+percentage, the current job's step and time left, and a live preview. It also shows when a film needs your
+approval, has paused, or failed. Minimise it to a small pill; the choice is remembered.
+
+Before every ComfyUI job the worker checks free disk and RAM (**Settings → Agent**, 30 GB and 8 GB by default),
+and pauses the project with a message when either is low. While a job runs, it interrupts its own job if either
+falls below half of those limits. The sidebar shows both.
+
+## GPU
+
+The worker takes `data/gpu.lock` (flock) for each GPU session and asks llm-manager to start ComfyUI
+(`POST /api/comfyui/start?force=true&wait=true`). LLM work happens between sessions. The lock file is listed in
+llm-manager's `media_hold_files`, so it doesn't hand the GPU to an LLM in the middle of a session (`render_lock_files`
+would also refuse our own ComfyUI start).
+
+## Layout
+
 ```
-
-`render_batch.sh` passes extra options through to `make_film.py`. It stops
-`GPU_STOP_UNITS`, starts `COMFY_SERVICE`, and hands the GPU back however the batch
-ends. Only one batch runs at a time; stop one with `kill -- -<pid>` (the pid it
-printed at launch).
-
-### Resume and redo
-
-Everything resumes: images and clips that already exist are kept, so running
-the same command after a crash continues where it stopped. Once a clip is
-rendered, every later clip is re-rendered too, because the anchor frame it
-starts from has changed.
-
-| Option | Effect |
-|---|---|
-| `--from N` | re-render clip N and every clip after it |
-| `--clip N` | re-render only clip N (later clips keep their old anchors) |
-| `--force` | re-render every clip |
-| `--force-images` | regenerate plates that already exist |
-
-### First-frame lock
-
-In plain ref2va the previous last frame is just one more reference image, a soft
-hint, so clips drift apart. `render_movie.py` also pins it as a frame-0 keyframe
-through `MiniMaxH3AddGuide` (node 11 in `comfyui/minimax_h3_ref2va_generic.json`),
-which the model re-injects on every sampling step. It stacks with the character
-references.
-
-| Option | Meaning |
-|---|---|
-| `--lock dual` (default) | anchor stays in `ref_images` (so the prompt's `<Picture K>` first-frame line is valid) **and** is pinned at frame 0 |
-| `--lock guide-only` | pinned at frame 0 only; removed from `ref_images`, prompt mentions rewritten to "the opening frame" |
-| `--lock off` | anchor is only a reference image |
-| `--ref-size match\|max` | reference sizing; `max` = better identity fidelity, slower |
-
-The stitch drops the duplicated frame 0 (and 1/24 s of audio) of anchored clips 2+.
-
-### Turbo LoRA
-
-The video workflow loads two LoRAs onto the H3 model, ahead of the sigma shift
-(`comfyui/minimax_h3_ref2va_generic.json`): node 6 is `VIDEO_TURBO_LORA` (default:
-the 8-step ref2v turbo LoRA, strength `VIDEO_TURBO_STRENGTH`) and node 7 is
-`VIDEO_UNLOCK_LORA` (default: `minimax/M3_Unlocked_V3.1_B.safetensors`, strength
-`VIDEO_UNLOCK_STRENGTH`), chained turbo then unlock. Set either name empty
-(`VIDEO_TURBO_LORA=` or `VIDEO_UNLOCK_LORA=`) to drop that loader, or pass
-`--turbo-lora NAME` / `--unlock-lora NAME` for one run. Keep `VIDEO_STEPS`
-matched to the turbo LoRA.
-For A/B variants call `render_movie.py` directly with its own `--out` and `--frames`.
-
-### Hosted API instead of ComfyUI (`--direct`)
-
-```bash
-pip install -r requirements.txt
-export MINIMAX_API_KEY=...
-python3 make_film.py stories/<slug> --direct
+moviemaker/   config, schema, project, llm, comfy, gpu, workflows (ComfyUI graphs built in code), rating,
+              planner, keyframes, reviewer, render, assemble, agent (state machine + worker), cli
+server/       app.py (FastAPI, REST + SSE) and static/ (index.html, app.js, review.js, style.css; no build step)
+prompts/      default LLM prompts (edited copies live in data/prompts/)
+projects/     one folder per film: project.json, story.txt, plan.json, refs/, keyframes/, clips/, <Title>.mp4
+tests/        pytest (graphs, frame grid, rating, LLM JSON repair, assembly timeline, splicing, review API)
 ```
-
-Clips go to MiniMax's hosted H3 API (`generate.py`); plates are still generated
-on the local ComfyUI unless they already exist. Two limits come from the API:
-it cannot combine a first-frame image with reference images, so there is **no
-first-frame lock** (the anchor is sent as a plain reference image), and
-durations are whole seconds (4–15), rounded up from the plan. `generate.py` is
-written against the v2 API reference and has not been run against the live API.
-
-## Rules baked into the agent
-
-- **Raw fidelity** — scenes are transcribed exactly as written, never altered.
-- **Split by beat** — the story is split into beats grouped into scenes; each
-  beat becomes one or more clips, paced slowly so every moment is shown.
-- **Continuity** — from clip 2: character reference images + the previous
-  clip's last frame as the first-frame anchor (`<Picture K>` in
-  `subject_definitions`, "the shot begins from" in `detailed_description`).
-- **State tracking** — wardrobe/ornaments/attachments persist across clips
-  (e.g. a removed saree stays removed; the next prompt describes only the
-  blouse). Per-clip `end_state` chains into the next clip's opening state.
-- **Age and voice in every prompt** — every character mention carries an age;
-  every speaking part carries the voice descriptor, a stable `(Sx)` speaker ID,
-  and verbatim dialogue in `<d>[Language] ...</d>`.
-- **Durations** estimated from action beats + dialogue (~2.5 words/s normal),
-  snapped up to the MiniMax-H3 `17n+5` frame grid at 24 fps (5.17 s floor,
-  15.79 s ceiling; a beat that is longer is split into chained consecutive clips).
-- **Data only** — the agent never writes scripts into a story folder.
-
-## The plan (`movie.json`)
-
-```text
-movie.json
-├── project      { title, aspect_ratio, resolution_mp, fps: 24, frame_grid: "17n+5", dialogue_language, seed }
-├── master       { style_prompt, soundscape_default, music, negative_prompt }
-├── characters[] { id, name, label, speaker_id, age, gender,
-│                  reference_images[1]   (exactly one face image),
-│                  prompt                (identity + face + voice) }
-├── plates[]     { path: "refs/….png", kind: character|environment|style,
-│                  character, prompt }   images to generate before rendering
-└── clips[]      { index, clip_id, scene, beat, beat_text,
-                   duration_seconds, duration_frames, task_type,
-                   inputs { first_frame,
-                            reference_images[]  { label: "Picture N", path,
-                                                  role: character_reference|first_frame|environment|style,
-                                                  defines: "Subject N" | null },
-                            reference_audio[]   { label: "Audio N", path, role, character } },
-                   characters_present[], prompt (six sections),
-                   dialogue[], end_state{...}, notes }
-```
-
-- **Paths** are relative to the story folder. Every image must exist there, be
-  listed in `plates[]`, or be a pipeline anchor (`frames/clip_NNN_last.png`).
-- **Characters** carry face and voice only. Body, wardrobe and ornaments are
-  described in each clip's prompt, so their state can change clip by clip.
-- **Plates** are rendered from their prompt, used verbatim: character plates
-  square, environment/style plates in the film's aspect ratio. Existing files
-  are never overwritten unless `--force-images` is given.
-- **Aspect ratio** (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`) sets the workflow's
-  ResolutionSelector; video renders at `VIDEO_RESOLUTION_MP` megapixels from
-  `.env` (the plan's `resolution_mp` only records the value at planning time).
-- **Reference audio** (up to 3 per clip, user-supplied) is passed to the
-  workflow as `<Audio 1..3>` in list order.
-- **Subject ↔ Picture mapping:** list order in `reference_images` numbers the
-  per-clip `<Picture N>` assets (up to 9). Character images use role
-  `character_reference` + `defines: "Subject N"`, and each character's
-  `<Subject N>` definition cites its picture
-  (`<Subject 1> is Meena, the 27-year-old woman in <Picture 1>, ...`).
-  Only the frame anchor gets a standalone `<Picture N>` line and its own
-  retention entry. Subject labels and speaker IDs stay film-wide stable.
-
-## The ref2va prompt format (sources)
-
-The six-section prompt format comes from MiniMax's official guides:
-
-- [Full-Reference Mode Rewrite Output Format Guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md)
-  — `subject_definitions` / `summary` / `retention_analysis` /
-  `detailed_description` / `overall_soundscape` / `non_diegetic_music`,
-  `<Subject N>` / `<Picture N>` / `<Video N>` / `<Audio N>` labels, and
-  retention markers (`fully_preserved`, `partially_preserved`,
-  `attribute_transfer`, `weak_reference`; audio: `fully_copy`,
-  `partially_copy`, `reference`, `weak_reference`).
-- [Video Prompt Writing Guide (T2VA/I2VA/FL2VA/L2VA)](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md)
-  — shot timestamps, camera vocabulary (motion + amplitude + speed), speaker
-  IDs, `<d>` dialogue, `<scenetrans>`/`<cutoff>`, soundscape rules.
-- [pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI)
-  — ComfyUI ref2va node behavior and the `17n+5`-frames-at-24-fps duration grid.
-
-## Content policy
-
-This pipeline is for **adult-only** stories. Every character in a plan must be
-an adult (18+), and all depicted intimacy must be consensual and between
-adults. Plans involving minors, or sexual content involving minors, are out
-of scope and must not be rendered through this tool.
-
-`adults_only.py` enforces this in code for `agent.py` and `write_plan.py`, with no
-off switch: a story, plan or render with a character under 18, or with no stated
-age, is refused before any planning or rendering, and is never retried. It does not
-cover running `render_batch.sh` or `make_film.py` directly.

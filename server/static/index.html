@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movie Maker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <aside id="nav">
+    <div class="brand"><span class="logo">▶</span><div><b>Movie Maker</b><small>Qwen 2.1 · MiniMax H3</small></div></div>
+    <a href="#/" data-nav="projects"><i>▦</i>Projects</a>
+    <a href="#/new" data-nav="new"><i>＋</i>New film</a>
+    <a href="#/guides" data-nav="guides"><i>✎</i>Guides</a>
+    <a href="#/settings" data-nav="settings"><i>⚙</i>Settings</a>
+    <div class="nav-sep"></div>
+    <div id="gpu" class="gpu"></div>
+    <div id="mini-live" class="mini-live hidden"></div>
+  </aside>
+  <main id="main"></main>
+</div>
+<div id="toasts"></div>
+<div id="modal-root"></div>
+<script src="review.js"></script>
+<script src="guides.js"></script>
+<script src="sound.js"></script>
+<script src="app.js"></script>
+<script src="dock.js"></script>
+</body>
+</html>
