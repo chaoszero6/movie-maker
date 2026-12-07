@@ -3,6 +3,9 @@
     python -m moviemaker serve                                   the dashboard
     python -m moviemaker new "a hint or a story" [--file story.txt] [--title T] [--mode autonomous]
                              [--quality draft|final] [--orientation 9:16] [--planner claude] [--dry-run]
+    python -m moviemaker new --series "a premise" [--title T] [--notes N] [--orientation 9:16] [--length 60]
+                                                                 a series: its bible (style, cast, places) and pictures
+    python -m moviemaker episode <series> "a hint or a story" [--title T] [--notes N] [--length 60] [--mode M]
     python -m moviemaker run <project> [--until plan|keyframes]  run (or resume) a project here
     python -m moviemaker approve <project> plan|keyframes
     python -m moviemaker restart <project> --from story|plan|refs|keyframes|clips [--same-seeds] [--no-run]
@@ -17,7 +20,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import agent, config, workflows
+from . import agent, config, series as SR, workflows
 from .project import Project, list_projects, new_project
 
 
@@ -60,8 +63,19 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--orientation", choices=("16:9", "9:16"))
     n.add_argument("--length", type=float, help="target film length in seconds")
     n.add_argument("--planner")
+    n.add_argument("--series", action="store_true", help="the text is a series premise: write the series bible")
     n.add_argument("--no-run", action="store_true")
     n.add_argument("--dry-run", action="store_true", help="plan, then write the ComfyUI graphs without queuing")
+    e = sub.add_parser("episode", help="add an episode to a series")
+    e.add_argument("series")
+    e.add_argument("text", nargs="?", default="")
+    e.add_argument("--file")
+    e.add_argument("--story", action="store_true", help="the text is a whole story (default: a hint)")
+    e.add_argument("--title", default="")
+    e.add_argument("--notes", default="")
+    e.add_argument("--mode", choices=config.RUN_MODES)
+    e.add_argument("--length", type=float, help="episode length in seconds")
+    e.add_argument("--no-run", action="store_true")
     r = sub.add_parser("run")
     r.add_argument("project")
     r.add_argument("--until", choices=("plan", "keyframes"))
@@ -96,16 +110,39 @@ def main(argv: list[str] | None = None) -> int:
         if args.length:
             render["target_length_s"] = args.length
         kind = "hint" if args.hint or len(text.split()) < st["agent"].get("hint_words", 120) else "story"
+        if args.series:
+            kind = "premise"
+            if args.dry_run:
+                ap.error("--dry-run is for films")
         p = new_project(title=args.title, input_kind=kind, text=text, notes=args.notes,
                         run_mode=args.mode or st["agent"]["run_mode"], render=render, models=st["models"],
-                        llm={"planner": args.planner} if args.planner else {}, settings=st)
-        print(f"project {p.id} ({kind}) in {p.dir}")
+                        llm={"planner": args.planner} if args.planner else {}, settings=st,
+                        kind="series" if args.series else "movie")
+        print(f"{'series' if args.series else 'project'} {p.id} ({kind}) in {p.dir}")
         if args.no_run:
             return 0
         if args.dry_run:
             code = _run(p.id, "plan")
             return code or dry_run(p)
         return _run(p.id, None)
+    if args.cmd == "episode":
+        sp = Project(args.series)
+        if not sp.exists() or sp.load().get("kind") != "series":
+            ap.error(f"{args.series} is not a series")
+        if sp.load().get("refused"):
+            print(f"the series was refused: {sp.load()['refused']}")
+            return 1
+        if sp.bible() is None:
+            print(f"the series has no bible yet: run `python -m moviemaker run {sp.id}` first")
+            return 1
+        text = Path(args.file).read_text(encoding="utf-8") if args.file else args.text
+        if not text.strip():
+            ap.error("give the episode's hint or story as text or --file")
+        p = SR.new_episode(sp, text=text, input_kind="story" if args.story else "hint", title=args.title,
+                           notes=args.notes, run_mode=args.mode or "",
+                           render={"target_length_s": args.length} if args.length else None)
+        print(f"episode {p.load()['series']['number']}: {p.id} in {p.dir}")
+        return 0 if args.no_run else _run(p.id, None)
     if args.cmd == "run":
         return _run(args.project, args.until)
     if args.cmd == "approve":
@@ -126,7 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         items = [Project(args.project).load()] if args.project else list_projects()
         for d in items:
             st = d["state"]
-            print(f"{d['id']:32} {st['status']:17} {st.get('stage', ''):10} {d.get('rating') or '':9} "
+            tag = "[series] " if d.get("kind") == "series" else (f"  E{d['series']['number']:02d} " if d.get("series") else "")
+            print(f"{tag}{d['id']:32} {st['status']:17} {st.get('stage', ''):10} {d.get('rating') or '':9} "
                   f"{d.get('film_file') or st.get('message') or st.get('error') or ''}")
         return 0
     return 1

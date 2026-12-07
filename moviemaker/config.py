@@ -325,7 +325,8 @@ def api_key(profile: dict) -> str:
 
 
 # ----------------------------------------------------------------------------------------------- prompt files
-PROMPT_NAMES = ("planner", "shot_prompt_guide", "reviewer", "hint", "content_check", "director", "fix_planner")
+PROMPT_NAMES = ("planner", "shot_prompt_guide", "reviewer", "hint", "content_check", "director", "fix_planner",
+                "series")
 
 
 def prompt_text(name: str) -> str:

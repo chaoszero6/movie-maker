@@ -12,7 +12,7 @@ import unicodedata
 from pathlib import Path
 
 from . import config
-from .schema import Plan
+from .schema import Plan, SeriesBible
 
 _locks: dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
@@ -115,6 +115,22 @@ class Project:
         tmp.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         os.replace(tmp, self.dir / "plan.json")
 
+    @property
+    def is_series(self) -> bool:
+        return self.load().get("kind") == "series"
+
+    def bible(self) -> SeriesBible | None:
+        """A series' bible (bible.json): the style, cast and places every episode shares."""
+        p = self.dir / "bible.json"
+        if not p.is_file():
+            return None
+        return SeriesBible.model_validate_json(p.read_text(encoding="utf-8"))
+
+    def write_bible(self, bible: SeriesBible) -> None:
+        tmp = self.dir / "bible.tmp"
+        tmp.write_text(bible.model_dump_json(indent=2), encoding="utf-8")
+        os.replace(tmp, self.dir / "bible.json")
+
     def path(self, rel: str) -> Path:
         """A path inside the project folder (refuses anything that escapes it)."""
         p = (self.dir / rel).resolve()
@@ -140,17 +156,23 @@ class Project:
 
 
 def new_project(*, title: str, input_kind: str, text: str, notes: str, run_mode: str, render: dict,
-                models: dict, llm: dict, settings: dict) -> Project:
+                models: dict, llm: dict, settings: dict, kind: str = "movie", series: dict | None = None,
+                pid: str | None = None) -> Project:
+    """A film (kind "movie", or an episode when `series` is {"id", "number"}) or a series (kind "series")."""
     config.PROJECTS.mkdir(parents=True, exist_ok=True)
-    base = slugify(title or text[:40])
-    pid, n = base, 2
-    while (config.PROJECTS / pid).exists():
-        pid, n = f"{base}-{n}", n + 1
+    if pid is None:
+        base = slugify(title or text[:40])
+        pid, n = base, 2
+        while (config.PROJECTS / pid).exists():
+            pid, n = f"{base}-{n}", n + 1
+    elif (config.PROJECTS / pid).exists():
+        raise FileExistsError(pid)
     p = Project(pid)
     for sub in ("refs", "keyframes", "clips", "work", "uploads"):
         (p.dir / sub).mkdir(parents=True, exist_ok=True)
     data = {
         "id": pid,
+        "kind": "series" if kind == "series" else "movie",
         "created": time.time(),
         "title": title.strip(),
         "film_file": "",
@@ -175,11 +197,17 @@ def new_project(*, title: str, input_kind: str, text: str, notes: str, run_mode:
         "guides": {"film": [], "pool": [], "pool_all": False},
         "sound": config.default_sound(),
     }
-    if input_kind == "story":
+    if kind == "series":
+        data["input"]["kind"] = "premise"
+        data["episodes"] = []        # {id, number, title, logline, summary}: the "previously" context
+    elif series:
+        data["series"] = {"id": series["id"], "number": int(series["number"])}
+    if input_kind == "story" and kind != "series":
         p.write_story(text)
     p.dir.mkdir(parents=True, exist_ok=True)
     p.save(data)
-    p.log(f"project created ({input_kind})")
+    p.log("series created" if kind == "series" else
+          f"episode {data['series']['number']} created ({input_kind})" if series else f"project created ({input_kind})")
     return p
 
 

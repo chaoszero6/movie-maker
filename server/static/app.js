@@ -235,7 +235,7 @@ let cleanup = [];
 async function render() {
   cleanup.forEach((f) => f()); cleanup = [];
   const hash = location.hash || "#/";
-  $$("#nav a").forEach((a) => a.classList.toggle("active", hash === a.getAttribute("href") || (a.dataset.nav === "projects" && hash.startsWith("#/p/")) || (a.dataset.nav === "guides" && hash.startsWith("#/guides")) || (a.dataset.nav === "settings" && hash.startsWith("#/settings"))));
+  $$("#nav a").forEach((a) => a.classList.toggle("active", hash === a.getAttribute("href") || (a.dataset.nav === "projects" && hash.startsWith("#/p/")) || (a.dataset.nav === "new" && hash.startsWith("#/new")) || (a.dataset.nav === "guides" && hash.startsWith("#/guides")) || (a.dataset.nav === "settings" && hash.startsWith("#/settings"))));
   const main = $("#main"); main.innerHTML = ""; main.scrollTop = 0;
   for (const [re, fn] of routes) { const m = hash.match(re); if (m) { try { await fn(main, ...m.slice(1)); } catch (e) { main.append(h("div", { class: "notice err" }, e.message)); } renderMini(); return; } }
   main.append(h("div", { class: "empty" }, "Not found"));
@@ -244,18 +244,19 @@ window.addEventListener("hashchange", render);
 
 // ================================================================================ projects page
 route(/^#\/$/, async (main) => {
-  const head = h("div", { class: "page-head" }, h("h1", {}, "Projects"), h("div", { class: "grow" }), h("a", { href: "#/new" }, h("button", { class: "primary" }, "＋ New film")));
+  const head = h("div", { class: "page-head" }, h("h1", {}, "Projects"), h("div", { class: "grow" }), h("a", { href: "#/new" }, h("button", { class: "primary" }, "＋ New film")), h("a", { href: "#/new/series" }, h("button", {}, "＋ New series")));
   const grid = h("div", { class: "proj-grid" });
   main.append(head, grid);
   async function load() {
     const list = await API.get("/api/projects");
     grid.innerHTML = "";
     if (!list.length) { main.append(h("div", { class: "empty" }, h("p", {}, "No films yet."), h("a", { href: "#/new" }, h("button", { class: "primary" }, "Make your first film")))); return; }
-    for (const p of list) {
-      const thumb = h("div", { class: "thumb", style: p.thumb ? { backgroundImage: `url("${API.file(p.id, p.thumb)}")` } : {} }, p.thumb ? "" : "▶");
+    for (const p of list.filter((x) => !x.series)) {       // episodes are listed on their series' page
+      const thumb = h("div", { class: "thumb", style: p.thumb ? { backgroundImage: `url("${API.file(p.id, p.thumb)}")` } : {} }, p.thumb ? "" : (p.kind === "series" ? "▤" : "▶"));
       grid.append(h("div", { class: "proj", onclick: () => (location.hash = `#/p/${p.id}`) }, thumb,
         h("div", { class: "body" }, h("div", { class: "title" }, p.title),
-          h("div", { class: "row" }, statusBadge(p.state), ratingBadge(p.rating), h("span", { class: "badge" }, p.orientation || ""),
+          h("div", { class: "row" }, p.kind === "series" ? h("span", { class: "badge acc" }, `Series · ${p.episode_count} episode${p.episode_count === 1 ? "" : "s"}`) : null,
+            statusBadge(p.state), ratingBadge(p.rating), h("span", { class: "badge" }, p.orientation || ""),
             p.queue_position ? h("span", { class: "badge info" }, `#${p.queue_position} in queue`) : null),
           h("div", { class: "small muted" }, `${p.state.stage || ""} · ${p.state.message || p.state.error || ""}`.slice(0, 110)),
           h("div", { class: "small faint" }, ago(p.updated)))));
@@ -427,12 +428,14 @@ function modelsEditor(models, comfy, onChange, opts = {}) {
 }
 
 // ================================================================================ new film page
-route(/^#\/new$/, async (main) => {
+route(/^#\/new(?:\/(series))?$/, async (main, kindArg) => {
+  const isSeries = kindArg === "series";
   const [d, comfy, library] = await Promise.all([loadDefaults(true), loadComfy(), guidesLibrary(true)]);
-  const form = { input_kind: "hint", text: "", title: "", notes: "", run_mode: d.run_mode, llm: { planner: d.llm.planner, reviewer: d.llm.reviewer },
+  const form = { kind: isSeries ? "series" : "movie", input_kind: "hint", text: "", title: "", notes: "", run_mode: d.run_mode, llm: { planner: d.llm.planner, reviewer: d.llm.reviewer },
     render: clone(d.render), models: clone(d.models), guides: { film: [], pool: [], pool_all: false }, start: true };
   const profiles = Object.keys(d.llm.profiles);
-  const text = area("", (v) => (form.text = v), { rows: 10, placeholder: "A few words — the agent writes the story…" });
+  const kindSwitch = segmented([["movie", "Movie"], ["series", "Series"]], form.kind, (v) => (location.hash = v === "series" ? "#/new/series" : "#/new"));
+  const text = area("", (v) => (form.text = v), { rows: 10, placeholder: isSeries ? "The premise: what the show is about, its main people and places, its tone. The agent writes the series bible (style, cast, places) and paints them once; every episode reuses them." : "A few words — the agent writes the story…" });
   text.addEventListener("input", () => (form.text = text.value));
   const fileInp = h("input", { type: "file", accept: ".txt,.md", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; text.value = form.text = await f.text(); form.input_kind = "story"; kindSeg.replaceWith(kindSeg = mkKind()); } });
   let kindSeg = mkKind();
@@ -445,13 +448,14 @@ route(/^#\/new$/, async (main) => {
   drawModes();
   const sections = h("div", {});
   main.append(
-    h("div", { class: "page-head" }, h("h1", {}, "New film"), h("div", { class: "grow" })),
-    h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "10px" } }, h("h2", { style: { margin: 0 } }, "1 · Story"), h("div", { class: "grow" }), kindSeg, h("label", { class: "btn" }, "Load a .txt", h("span", { class: "hidden" }, fileInp))),
+    h("div", { class: "page-head" }, h("h1", {}, isSeries ? "New series" : "New film"), h("div", { class: "grow" }), kindSwitch),
+    h("div", { class: "card" }, h("div", { class: "row", style: { marginBottom: "10px" } }, h("h2", { style: { margin: 0 } }, isSeries ? "1 · Premise" : "1 · Story"), h("div", { class: "grow" }), isSeries ? null : kindSeg, h("label", { class: "btn" }, "Load a .txt", h("span", { class: "hidden" }, fileInp))),
       text,
       h("div", { class: "grid g2", style: { marginTop: "10px" } },
-        field("Title (optional)", txt("", (v) => (form.title = v), { placeholder: "the agent chooses one if empty" }), "the film is saved as <Title>.mp4"),
-        field("Directing notes (optional)", area("", (v) => (form.notes = v), { rows: 2, placeholder: "e.g. only close-ups and 3/4 shots, warm evening light, Tamil dialogue" })))),
-    h("div", { class: "card" }, h("h2", {}, "2 · How the agent runs"), modeBox,
+        field("Title (optional)", txt("", (v) => (form.title = v), { placeholder: "the agent chooses one if empty" }), isSeries ? "episodes are saved as <Series> – E01 – <Episode>.mp4" : "the film is saved as <Title>.mp4"),
+        field(isSeries ? "Series directing notes (optional)" : "Directing notes (optional)", area("", (v) => (form.notes = v), { rows: 2, placeholder: "e.g. only close-ups and 3/4 shots, warm evening light, Tamil dialogue" }), isSeries ? "copied into every episode" : null))),
+    isSeries ? h("div", { class: "notice", style: { margin: "0 0 12px" } }, "The settings below are the defaults every new episode copies. The orientation is fixed for the whole series.") : null,
+    h("div", { class: "card" }, h("h2", {}, "2 · How the agent runs"), isSeries ? null : modeBox,
       h("div", { class: "grid g3", style: { marginTop: "12px" } },
         field("Planner LLM", sel(profiles.map((p) => [p, `${p} · ${d.llm.profiles[p].model}`]), form.llm.planner, (v) => (form.llm.planner = v))),
         field("Keyframe reviewer (vision)", sel([["", "No review"], ...profiles.filter((p) => d.llm.profiles[p].vision).map((p) => [p, `${p} · ${d.llm.profiles[p].model}`])], form.llm.reviewer, (v) => (form.llm.reviewer = v)), "only profiles marked “vision”"),
@@ -464,10 +468,10 @@ route(/^#\/new$/, async (main) => {
     sections,
     h("div", { class: "row", style: { marginTop: "18px" } }, h("div", { class: "grow" }),
       h("button", { onclick: () => create(false) }, "Create without starting"),
-      h("button", { class: "primary", onclick: () => create(true) }, "Create & start ▶")));
+      h("button", { class: "primary", onclick: () => create(true) }, isSeries ? "Create & write the bible ▶" : "Create & start ▶")));
   async function create(start) {
     form.text = text.value;
-    if (!form.text.trim()) { toast("Write a story or a hint first", "err"); return; }
+    if (!form.text.trim()) { toast(isSeries ? "Write the premise first" : "Write a story or a hint first", "err"); return; }
     const r = await act(() => API.post("/api/projects", { ...form, start }));
     location.hash = `#/p/${r.id}`;
   }
@@ -482,6 +486,9 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
   if (tab === "review") return window.renderReview(main, pid);
   let P = await API.get(`/api/projects/${pid}`);
   const comfy = await loadComfy().catch(() => ({}));
+  if (P.kind === "series") return window.renderSeries(main, pid, tab, P, comfy);
+  const SI = P.series_info;                                      // an episode: its series
+  const seriesKeys = new Set(SI?.keys || []);
   const header = h("div", {}); const body = h("div", {});
   main.append(header, body);
   const isPortrait = () => P.render.orientation === "9:16";
@@ -505,7 +512,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     if (s !== "refused") ctl.append(h("button", { onclick: () => restartDialog(pid, P, (np) => { P = np; drawHeader(); }) }, "⟲ Restart from…"));
     if (P.film?.file) ctl.append(h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "▶ Review film")));
     header.append(
-      h("div", { class: "page-head" }, h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),
+      h("div", { class: "page-head" }, SI ? h("a", { href: `#/p/${SI.id}/episodes`, class: "muted" }, `← ${SI.title} · E${String(SI.number).padStart(2, "0")}`) : h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),
       h("div", { class: "stepper" }, STAGES.map(([k, l], i) => h("div", { class: s === "done" || i < idx ? "done" : i === idx ? "now" : "" }, s === "done" || i < idx ? "✓" : "", l))),
       st.error ? h("div", { class: "notice err", style: { marginBottom: "12px" } }, st.error) : null,
       s === "refused" ? h("div", { class: "notice err", style: { marginBottom: "12px" } }, "Refused: ", st.message) : null,
@@ -589,13 +596,15 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       P = await act(() => API.put(`/api/projects/${pid}/plan`, { plan }), "Plan saved"); dirty = false; render();
     }
     const chars = plan.characters, locs = plan.locations;
+    const lockAttr = (kind, id) => (seriesKeys.has(`${kind}:${id}`) ? { disabled: true, title: "from the series: edit it on the series page" } : {});
+    const seriesTag = (kind, id) => (seriesKeys.has(`${kind}:${id}`) ? h("span", { class: "badge acc", style: { marginLeft: "4px" } }, "series") : null);
     const charTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Age", "Look (face, hair, build)", "Wardrobe", "Voice"].map((t) => h("th", {}, t))),
-      chars.map((c) => h("tr", {}, h("td", { style: { width: "150px" } }, txt(c.name, (v) => { c.name = v; mark(); }), h("div", { class: "faint small mono" }, c.id)),
-        h("td", { style: { width: "80px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0 })),
-        h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3 })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3 })),
-        h("td", { style: { width: "180px" } }, area(c.voice, (v) => { c.voice = v; mark(); }, { rows: 3 })))));
+      chars.map((c) => { const la = lockAttr("character", c.id); return h("tr", {}, h("td", { style: { width: "150px" } }, txt(c.name, (v) => { c.name = v; mark(); }, la), h("div", { class: "faint small mono" }, c.id, seriesTag("character", c.id))),
+        h("td", { style: { width: "80px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0, ...la })),
+        h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3, ...la })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3, ...la })),
+        h("td", { style: { width: "180px" } }, area(c.voice, (v) => { c.voice = v; mark(); }, { rows: 3, ...la }))); }));
     const locTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Description"].map((t) => h("th", {}, t))),
-      locs.map((l) => h("tr", {}, h("td", { style: { width: "200px" } }, txt(l.name, (v) => { l.name = v; mark(); }), h("div", { class: "faint small mono" }, l.id)), h("td", {}, area(l.description, (v) => { l.description = v; mark(); }, { rows: 2 })))));
+      locs.map((l) => { const la = lockAttr("location", l.id); return h("tr", {}, h("td", { style: { width: "200px" } }, txt(l.name, (v) => { l.name = v; mark(); }, la), h("div", { class: "faint small mono" }, l.id, seriesTag("location", l.id))), h("td", {}, area(l.description, (v) => { l.description = v; mark(); }, { rows: 2, ...la }))); }));
     const scenesBox = h("div", {});
     function shotRow(sc, sh, i) {
       sh.overrides = sh.overrides || {};
@@ -637,7 +646,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     drawScenes();
     return h("div", {},
       h("div", { class: "card" }, h("div", { class: "grid g3" }, field("Title", txt(plan.title, (v) => { plan.title = v; mark(); })), field("Logline", txt(plan.logline, (v) => { plan.logline = v; mark(); })), field("Visual style (every image and clip)", area(plan.style, (v) => { plan.style = v; mark(); }, { rows: 2 })))),
-      h("div", { class: "card" }, h("h3", {}, "Characters"), h("div", { class: "muted small", style: { marginBottom: "6px" } }, "Ages set the film's rating: all-ages unless every character is 18 or over."), charTable),
+      h("div", { class: "card" }, h("h3", {}, "Characters"), h("div", { class: "muted small", style: { marginBottom: "6px" } }, "Ages set the film's rating: all-ages unless every character is 18 or over.", SI ? h("span", {}, " Characters and places marked “series” are edited on the ", h("a", { href: `#/p/${SI.id}/cast` }, "series page"), ".") : null), charTable),
       h("div", { class: "card" }, h("h3", {}, "Locations"), locTable),
       scenesBox, saveBar);
   }
@@ -667,11 +676,11 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       const stale = P.impact?.refs?.includes(key);
       refsGrid.append(h("div", { class: "media" },
         h("div", { class: `pic ${kind === "character" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
-          h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.user ? h("span", { class: "badge info" }, "uploaded") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
+          h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.series ? h("span", { class: "badge acc" }, "series") : e?.user ? h("span", { class: "badge info" }, "uploaded") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
         h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc)),
-        h("div", { class: "actions" },
+        h("div", { class: "actions" }, e?.series ? h("a", { href: `#/p/${SI?.id}/cast` }, h("button", { class: "sm" }, "Change on the series page")) : [
           h("button", { class: "sm", onclick: () => regenDialog(`Regenerate ${name}`, kind, (models) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/regenerate`, { models })) }, "↻ Regenerate"),
-          uploadBtn(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/upload`, "↑ Use my image"))));
+          uploadBtn(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/upload`, "↑ Use my image")])));
     }
     const kfGrid = h("div", { class: "media-grid" });
     for (const sc of P.plan.scenes) for (const sh of sc.shots) {

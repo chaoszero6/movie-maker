@@ -18,6 +18,8 @@ Command line, without the dashboard:
 ```bash
 python -m moviemaker new "a hint or a story" [--file story.txt] [--title T] [--mode autonomous]
                          [--quality draft|final] [--orientation 9:16] [--length 60] [--planner claude] [--dry-run]
+python -m moviemaker new --series "a premise" [--title T] [--notes N] [--orientation 9:16] [--length 60]
+python -m moviemaker episode <series> "a hint or a story" [--story] [--length 60] [--mode pause_after_keyframes]
 python -m moviemaker run <project> [--until plan|keyframes]
 python -m moviemaker approve <project> plan|keyframes
 python -m moviemaker status [<project>]
@@ -33,11 +35,30 @@ grandson to make dosa on a rainy evening; the first one sticks to the pan, the s
 story the LLM wrote, the shot plan, the character sheets and location plate, the keyframes, each shot's clip and
 the assembled `The Second Dosa.mp4` (draft quality: 480p, 12 steps, no pass 2).
 
+## Movies and series
+
+**New → Movie** makes one film. **New → Series** starts from a premise. The LLM writes the *series bible*: the
+series title and logline, one visual style, the main cast (each with an age) and the main places. Their character
+sheets and location plates are painted once. After that you add **episodes** whenever you like, from a hint or a
+whole story:
+
+- Every episode uses the series' people and places, with the same pictures, so faces, outfits and places match
+  from episode to episode. The episode's writer and planner also know the earlier episodes.
+- An episode may bring in new people or places. They join the series once you approve that episode's keyframes,
+  and later episodes reuse them.
+- The series page has the cast and places (edit them, add more, regenerate or upload a picture), the episodes, and
+  the defaults new episodes copy (render options, models, guides, notes). The orientation is the same for the
+  whole series.
+- Inside an episode, series characters and places are locked; you change them on the series page. An episode keeps
+  the pictures it was made with, so changing the series art later never changes a finished episode.
+- Each episode is saved as `<Series title> – E01 – <Episode title>.mp4`.
+
 ## Pipeline
 
 1. **Story**: a hint (under `hint_words` words) is expanded into a story.
 2. **Plan**: the cast (each with an age), locations, style, scenes and shots, checked by rules (H3's 5+17n frame grid,
-   ids, at most 16 references per keyframe, continuity only inside a scene).
+   ids, at most 16 references per keyframe, continuity only inside a scene). In an episode, the series' characters,
+   places and style are kept as the series has them.
 3. **Rating** from the cast: *all-ages* unless every character is 18 or over. All-ages films get a content check on
    every prompt and may only use LoRAs rated all-ages. A minor in sexual content is refused, and the refusal sticks.
 4. **References**: character sheets and location plates (Qwen 2.1).
@@ -147,8 +168,10 @@ would also refuse our own ComfyUI start).
 
 ```
 moviemaker/   config, schema, project, llm, comfy, gpu, workflows (ComfyUI graphs built in code), rating,
-              planner, keyframes, reviewer, render, assemble, agent (state machine + worker), cli
-server/       app.py (FastAPI, REST + SSE) and static/ (index.html, app.js, review.js, style.css; no build step)
+              planner, keyframes, reviewer, render, assemble, agent (state machine + worker), series (bible,
+              episodes, shared pictures), cli
+server/       app.py (FastAPI, REST + SSE) and static/ (index.html, app.js, review.js, series.js, style.css; no build
+              step)
 prompts/      default LLM prompts (edited copies live in data/prompts/)
 projects/     one folder per film: project.json, story.txt, plan.json, refs/, keyframes/, clips/, <Title>.mp4
 tests/        pytest (graphs, frame grid, rating, LLM JSON repair, assembly timeline, splicing, review API)

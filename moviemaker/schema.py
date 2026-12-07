@@ -32,6 +32,8 @@ class Character(BaseModel):
     description: str = Field(description="Face, hair, build, skin, distinctive features — what a portrait shows.")
     wardrobe: str = ""
     voice: str = ""
+    introduced_in: str = Field(default="", description="Series only: the episode that added this character "
+                                                       "(empty for the series bible). Leave empty.")
 
     @field_validator("id")
     @classmethod
@@ -43,6 +45,8 @@ class Location(BaseModel):
     id: str
     name: str
     description: str
+    introduced_in: str = Field(default="", description="Series only: the episode that added this location "
+                                                       "(empty for the series bible). Leave empty.")
 
     @field_validator("id")
     @classmethod
@@ -140,6 +144,33 @@ class Plan(BaseModel):
             for sh in sc.shots:
                 out += [(f"shot {sh.id} keyframe", sh.keyframe_prompt), (f"shot {sh.id} video", sh.video_prompt)]
         return out
+
+
+class SeriesBible(BaseModel):
+    """What every episode of a series shares: the style, the cast and the places."""
+    title: str
+    logline: str = ""
+    style: str = Field(default="", description="One visual style for every episode.")
+    characters: list[Character] = Field(default_factory=list)
+    locations: list[Location] = Field(default_factory=list)
+
+    def as_plan(self) -> Plan:
+        return Plan(title=self.title, logline=self.logline, style=self.style, characters=self.characters,
+                    locations=self.locations, scenes=[])
+
+
+def bible_problems(b: SeriesBible) -> list[str]:
+    out: list[str] = []
+    for ids, what in (([c.id for c in b.characters], "character"), ([l.id for l in b.locations], "location")):
+        dup = {i for i in ids if ids.count(i) > 1}
+        if dup:
+            out.append(f"duplicate {what} ids: {sorted(dup)}")
+    for c in b.characters:
+        if c.age is None:
+            out.append(f"character {c.id}: give a whole-number age")
+    if not b.characters and not b.locations:
+        out.append("the series has no characters and no locations")
+    return out
 
 
 MAX_REFS_PER_KEYFRAME = 16

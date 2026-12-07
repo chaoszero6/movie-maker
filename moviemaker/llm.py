@@ -7,7 +7,8 @@
 Every structured answer is asked for as JSON in the prompt, then parsed and checked with pydantic, with up
 to three repair rounds that send the validation errors back. That path works on every provider, local
 models included. llm-manager answers 503 + Retry-After while the GPU belongs to a render: those requests
-are retried until `wait_s` runs out.
+are retried until `wait_s` runs out. A request someone aborts on the llm-manager page comes back as HTTP 499
+(`request_aborted`, with `x-should-retry: false`): it raises LLMAborted and is never retried.
 """
 from __future__ import annotations
 
@@ -33,6 +34,19 @@ class LLMError(RuntimeError):
 
 class LLMRefused(LLMError):
     """The model declined (Anthropic stop_reason 'refusal')."""
+
+
+class LLMAborted(LLMError):
+    """Someone aborted the request on the llm-manager page (HTTP 499, request_aborted). Never retried."""
+
+
+def _aborted(e: Exception) -> bool:
+    if getattr(e, "status_code", None) == 499:
+        return True
+    resp = getattr(e, "response", None)
+    if resp is not None and getattr(resp, "headers", None) is not None and resp.headers.get("x-llm-manager-aborted"):
+        return True
+    return "request_aborted" in str(getattr(e, "body", "") or "") or "request aborted on the llm-manager" in str(e)
 
 
 @dataclass
@@ -101,6 +115,12 @@ class Client:
             except LLMError:
                 raise
             except Exception as e:  # noqa: BLE001 - provider SDK errors are mapped below
+                if _aborted(e):
+                    msg = getattr(e, "message", None) or str(e)
+                    m = re.search(r"request aborted on the llm-manager page(?::\s*(.*?))?(?:\s*\(path:|$)", msg)
+                    reason = (m.group(1) or "").strip() if m else ""
+                    raise LLMAborted(f"{self.name or self.model}: the request was aborted on the llm-manager page"
+                                     + (f": {reason}" if reason else "")) from e
                 status = getattr(e, "status_code", None)
                 if status == 503 and time.time() < deadline:
                     retry = 60.0

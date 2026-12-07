@@ -5,8 +5,8 @@ Input: a story or a hint. Output: `projects/<id>/<Film Title>.mp4`.
 
 ## Rules that always apply
 
-1. **Nobody under 18 in sexual or nude content, ever.** This covers the story, the notes, the plan, prompts, images,
-   guides and LoRA choices. It includes characters who are *described* or *drawn* as minors, whatever age is
+1. **Nobody under 18 in sexual or nude content, ever.** This covers the story, the notes, the plan, a series bible,
+   prompts, images, guides and LoRA choices. It includes characters who are *described* or *drawn* as minors, whatever age is
    written down. The code checks for it (`moviemaker/rating.py`): such a project goes to `refused`, and the refusal
    sticks. Never get around a refusal by changing an age or a word. Tell the user why it was refused.
 2. **Never delete without asking.** Ask the user first before any `rm`, removed upload or overwritten file. A project
@@ -82,6 +82,44 @@ On the command line, `--quality` applies the whole preset. Text under 120 words 
   shots times the resolution.
 - `POST /api/projects/<id>/impact {"render": {...}}` shows what a change would redo before you make it.
 
+### Make a series
+
+A series is a project with `"kind": "series"`. Its **bible** (`bible.json`: title, logline, style, characters, locations)
+and the reference pictures of its cast and places are shared by every **episode**. An episode is an ordinary film
+project (`<series id>-e01`, `-e02`, …) with `"series": {"id", "number"}`.
+1. Create the series. The text is a premise. Send the render values as for a film. They become the defaults every
+   episode copies, and the orientation is fixed for the whole series:
+   ```bash
+   curl -s -X POST 127.0.0.1:8620/api/projects -H 'Content-Type: application/json' -d '{
+     "kind": "series", "text": "A fisher in coastal Kerala and the radio that plays tomorrow'\''s weather.",
+     "notes": "Malayalam dialogue, warm and quiet.", "render": {...}, "start": true}'
+   ```
+   The worker writes the bible, rates it, and makes every character sheet and location plate. Then the state is
+   `done` with "cast ready — add an episode". A series has no plan, keyframes, clips or approvals.
+2. Check the cast (`GET /api/projects/<sid>` → `bible`, `refs`; open the pictures). To change it, use
+   `PUT /api/projects/<sid>/bible {"bible": {...}}` (a 403 means rule 1), `POST .../refs/<key>/regenerate` or
+   `.../upload`, then `POST .../start` to make what is stale. A character or place an episode uses can't be removed.
+3. Add an episode:
+   ```bash
+   curl -s -X POST 127.0.0.1:8620/api/projects/<sid>/episodes -H 'Content-Type: application/json' \
+     -d '{"text": "Meena hears a storm coming that nobody else believes in.", "input_kind": "hint",
+          "title": "", "notes": "", "run_mode": "pause_after_keyframes", "render": {"target_length_s": 30},
+          "start": true}'                         # → {"id": "<sid>-e01", "number": 1}
+   ```
+   The episode's notes are the series notes plus its own. Its writer and planner get the series cast, places and
+   style, and the titles and loglines of the earlier episodes. Review and approve it like a film (§3–§5).
+- Series characters and places are **locked** in an episode: the plan keeps the series version, whatever an edit
+  says. Change them in the bible.
+- An episode copies the series pictures into its own `refs/` (`"series": true`). Their regenerate and upload calls
+  answer 400. After the episode's keyframes pass, it keeps those copies even if the series pictures change later.
+- New characters and places an episode adds **join the series when its keyframes pass**, with their pictures
+  (`introduced_in` names the episode). The next episode reuses them.
+- The film is `<Series title> – E01 – <Episode title>.mp4`.
+- `POST /api/projects/<sid>/replan` (or `restart {"from": "plan"}`) writes the bible again from the premise. A
+  series restarts only from `plan` or `refs`.
+- CLI: `python -m moviemaker new --series "premise"` and
+  `python -m moviemaker episode <sid> "hint" [--story] [--length 30] [--mode pause_after_keyframes]`.
+
 ## 3. Watch progress
 
 `GET /api/projects/<id>` returns the whole project. Read `state`: `{stage, status, message, error, progress}`.
@@ -94,7 +132,7 @@ On the command line, `--quality` applies the whole preset. Text under 120 words 
 | `paused` | low disk or RAM, or paused by hand | fix the cause in `message`, then `POST .../resume` |
 | `error` | a step failed | read `error` and `GET .../events?limit=50`, fix the cause, then `POST .../resume` |
 | `refused` | rule 1: a minor together with sexual content | stop. Tell the user. Don't try to work around it. |
-| `cancelled` | cancelled by hand | `POST .../resume` if wanted |
+| `cancelled` | cancelled by hand, or its LLM request was aborted on the llm-manager page (`message` gives the reason) | `POST .../resume` if wanted |
 | `done` | the film is ready | `film.file` is the mp4, relative to `projects/<id>/` |
 
 Stages, in order: `intake` (story) → `plan` → `refs` → `keyframes` (`review`) → `clips` → `fixes` → `sound` → `film`.
@@ -295,6 +333,7 @@ on disk, with their ratings. An all-ages film can only use LoRAs rated `all_ages
 | stuck in `queued` | Another project is running (`/api/status` → `current`, `queue`). There is one GPU worker by design. |
 | ComfyUI won't start | llm-manager has the GPU for an LLM. Check `/api/status` → `manager`. `data/gpu.lock` is the session lock. |
 | LLM JSON errors while planning | `POST .../replan`. Check the planner profile with `POST /api/settings/test/llm`. |
+| an LLM step takes forever (GPU busy, served by the slow CPU fallback) | Cancel here can't interrupt a running LLM call. Abort the request on llm-manager's `/monitor` page (or `POST :8600/api/monitor/requests/<rid>/abort`). The project stops as `cancelled` with "aborted on the llm-manager page". For the future, llm-manager's *Cloud fallback* (on its :8600 page, policy `first`) can send such requests to a cloud LLM instead. That setting affects every agent on the machine, so ask the user before changing it. |
 | a face changes between shots | Regenerate that character's sheet, or name the character in `keyframe_prompt` without describing them again. |
 | a voice changes between shots | Add a review comment on the `dialogue` track, and use the `revoice` fix. |
 | sound engine "not available" | Its model isn't on disk. Don't download it without the user's agreement (rule 3). |
@@ -305,7 +344,8 @@ on disk, with their ratings. An all-ages film can only use LoRAs rated `all_ages
 ```
 moviemaker/  agent.py (state machine + worker), planner, keyframes, reviewer, render, workflows (ComfyUI graphs
              in code), sound, assemble (ffmpeg), schema (plan + frame grid), rating, guides,
-             config (defaults <- .env <- data/settings.json), project, llm, comfy, gpu, resources, cli
+             config (defaults <- .env <- data/settings.json), project, series (bible, episodes, shared pictures),
+             llm, comfy, gpu, resources, cli
 server/      app.py (FastAPI REST + SSE), static/ (plain JS, no build step)
 prompts/     default LLM prompts. Edited copies in data/prompts/ take precedence (a reset keeps a .bak).
 tests/       .venv/bin/python -m pytest -q   (no GPU needed)

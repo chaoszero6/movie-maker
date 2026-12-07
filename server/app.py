@@ -20,13 +20,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
 from moviemaker import agent, config, rating, resources, sound, workflows
+from moviemaker import series as SR
 from moviemaker import guides as G
 from moviemaker.comfy import Comfy
 from moviemaker.gpu import Manager
 from moviemaker.llm import LLMError, client
 from moviemaker.project import Project, film_filename, list_projects, new_project, unique_path
 from moviemaker.reviewer import Op
-from moviemaker.schema import Plan, plan_problems
+from moviemaker.schema import Plan, SeriesBible, bible_problems, plan_problems
 
 STATIC = Path(__file__).parent / "static"
 OBJECT_INFO_CACHE = config.DATA / "object_info.json"
@@ -110,6 +111,8 @@ def _project(pid: str) -> Project:
 
 def _view(p: Project) -> dict:
     d = p.load()
+    if d.get("kind") == "series":
+        return _series_view(p, d)
     plan = p.plan()
     s = config.load()
     try:
@@ -121,6 +124,32 @@ def _view(p: Project) -> dict:
     d["impact"] = imp
     d["sizes"] = {"pass1": workflows.pass1_size(d["render"]), "final": workflows.final_size(d["render"]),
                   "keyframe": workflows.keyframe_size(d["render"]), "output": workflows.output_size(d["render"])}
+    d["queue_position"] = (worker.queue_list().index(p.id) + 1) if p.id in worker.queue_list() else None
+    d["job"] = bus.latest_job.get(p.id)
+    sp = SR.series_of(d)
+    if sp is not None:
+        sd = sp.load()
+        b = sp.bible()
+        d["series_info"] = {"id": sp.id, "title": sd.get("title") or (b.title if b else sp.id),
+                            "number": d["series"]["number"],
+                            "keys": [f"character:{c.id}" for c in b.characters] + [f"location:{l.id}" for l in b.locations]
+                            if b else []}
+    return d
+
+
+def _series_view(p: Project, d: dict) -> dict:
+    b = p.bible()
+    s = config.load()
+    try:
+        imp = agent.impact(d, b.as_plan() if b else None, s, p.dir)
+    except Exception as e:  # noqa: BLE001
+        imp = {"error": str(e)}
+    d["bible"] = b.model_dump(mode="json") if b else None
+    d["plan"] = None
+    d["story"] = ""
+    d["impact"] = imp
+    d["episode_list"] = SR.summary(p)["episodes"]
+    d["sizes"] = {"keyframe": workflows.keyframe_size(d["render"])}
     d["queue_position"] = (worker.queue_list().index(p.id) + 1) if p.id in worker.queue_list() else None
     d["job"] = bus.latest_job.get(p.id)
     return d
@@ -238,7 +267,9 @@ def projects():
         film = d.get("film") or {}
         thumb = film.get("poster") or next((st.get("keyframe", {}).get("file") for st in d.get("shots", {}).values()
                                             if st.get("keyframe")), None)
-        out.append({"id": d["id"], "title": d.get("title") or d["id"], "state": d["state"], "rating": d.get("rating"),
+        out.append({"id": d["id"], "kind": d.get("kind", "movie"), "series": d.get("series"),
+                    "episode_count": len(SR.episodes(d["id"])) if d.get("kind") == "series" else None,
+                    "title": d.get("title") or d["id"], "state": d["state"], "rating": d.get("rating"),
                     "run_mode": d.get("run_mode"), "film": film.get("file"), "thumb": thumb,
                     "updated": d.get("updated"), "orientation": d["render"].get("orientation"),
                     "queue_position": (worker.queue_list().index(d["id"]) + 1) if d["id"] in worker.queue_list()
@@ -253,14 +284,15 @@ def create(body: dict = Body(...)):
     if not text:
         raise HTTPException(400, "write a story or a hint")
     kind = body.get("input_kind") if body.get("input_kind") in ("story", "hint") else "story"
+    is_series = body.get("kind") == "series"
     render = config.default_render() | s["render"] | (body.get("render") or {})
     models = copy.deepcopy(s["models"])
     for k, v in (body.get("models") or {}).items():
         if k in models and isinstance(v, dict):
             models[k] = v
-    p = new_project(title=body.get("title", ""), input_kind=kind, text=text, notes=body.get("notes", ""),
-                    run_mode=body.get("run_mode", ""), render=render, models=models, llm=body.get("llm") or {},
-                    settings=s)
+    p = new_project(title=body.get("title", ""), input_kind="premise" if is_series else kind, text=text,
+                    notes=body.get("notes", ""), run_mode=body.get("run_mode", ""), render=render, models=models,
+                    llm=body.get("llm") or {}, settings=s, kind="series" if is_series else "movie")
     if body.get("agent"):
         p.update(lambda d: d["agent"].update({k: v for k, v in body["agent"].items() if k in d["agent"]}))
     if body.get("guides"):
@@ -272,6 +304,74 @@ def create(body: dict = Body(...)):
     if body.get("start", True):
         _submit(p)
     return {"id": p.id}
+
+
+_SERIES_LOCKED_RENDER = SR.LOCKED_RENDER
+
+
+def _series(pid: str) -> Project:
+    p = _project(pid)
+    if p.load().get("kind") != "series":
+        raise HTTPException(400, "this project is not a series")
+    return p
+
+
+@app.post("/api/projects/{pid}/episodes")
+def create_episode(pid: str, body: dict = Body(...)):
+    """A new episode of a series. body: {text, input_kind: hint|story, title, notes, run_mode,
+    render: {target_length_s, shot_length_s, ...}, start}. The series' settings are copied; the orientation is
+    the series'."""
+    sp = _series(pid)
+    sd = sp.load()
+    if sd.get("refused"):
+        raise HTTPException(403, sd["refused"])
+    if sp.bible() is None:
+        raise HTTPException(400, "the series has no bible yet: start the series first")
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(400, "write a story or a hint for the episode")
+    p = SR.new_episode(sp, text=text, input_kind=body.get("input_kind") or "hint", title=body.get("title", ""),
+                       notes=body.get("notes") or "", run_mode=body.get("run_mode", ""), render=body.get("render"))
+    n = p.load()["series"]["number"]
+    bus.emit(sp.id, "project", {})
+    if body.get("start", True):
+        _submit(p)
+    return {"id": p.id, "number": n}
+
+
+@app.put("/api/projects/{pid}/bible")
+def put_bible(pid: str, body: dict = Body(...)):
+    """Edit a series' bible (style, cast, places). Pictures whose description changed are made again on the next
+    run; episodes already past their keyframes keep the pictures they were made with."""
+    p = _series(pid)
+    try:
+        b = SeriesBible.model_validate(body.get("bible"))
+    except ValidationError as e:
+        raise HTTPException(400, str(e)[:1500])
+    probs = bible_problems(b)
+    if probs:
+        raise HTTPException(400, "; ".join(probs[:8]))
+    d = p.load()
+    reason = SR.refusal(d, b)
+    if reason:
+        p.update(lambda x: x.update(refused=reason))
+        p.update(lambda x: x["state"].update(status="refused", message=reason))
+        _emit_state(p)
+        raise HTTPException(403, reason)
+    old = p.bible()
+    if old:
+        gone = [f"character:{c.id}" for c in old.characters if c.id not in {x.id for x in b.characters}] + \
+               [f"location:{l.id}" for l in old.locations if l.id not in {x.id for x in b.locations}]
+        for key in gone:
+            used = SR.used_by_episodes(p.id, key)
+            if used:
+                raise HTTPException(400, f"{key} is used by {', '.join(used)}: it can't be removed from the series")
+    p.write_bible(b)
+    value, reasons = rating.rate(b.as_plan(), d["input"]["text"], d.get("notes", ""))
+    p.update(lambda x: x.update(rating=value, rating_reasons=reasons))
+    p.log("series bible edited")
+    _emit_state(p)
+    return _view(p)
 
 
 @app.get("/api/projects/{pid}")
@@ -298,6 +398,8 @@ def patch_project(pid: str, body: dict = Body(...)):
             d["sound"] = sound.clean(sound.effective(d) | body["sound"], p.dir, ids)
             if body["sound"].get("music") is not None:      # the music layers replace the old music option
                 d["render"]["audio"] = "keep"
+        if SR.series_id(d) and isinstance(body.get("render"), dict):     # an episode keeps its series' frame
+            body["render"] = {k: v for k, v in body["render"].items() if k not in _SERIES_LOCKED_RENDER}
         for k in ("notes", "run_mode", "render", "models", "previews", "agent", "llm"):
             if k in body:
                 if isinstance(d.get(k), dict) and isinstance(body[k], dict):
@@ -319,7 +421,8 @@ def _rename_film(p: Project) -> None:
     src = p.dir / film.get("file", "")
     if not film.get("file") or not src.is_file():
         return
-    dst = unique_path(p.dir, film_filename(d["title"]), ".mp4", keep=src)
+    plan = p.plan()
+    dst = unique_path(p.dir, film_filename(SR.film_title(d, plan) if plan else d["title"]), ".mp4", keep=src)
     src.rename(dst)
     jpg_src = p.dir / film.get("poster", "") if film.get("poster") else None
     jpg_dst = None
@@ -359,6 +462,11 @@ def project_impact(pid: str, body: dict = Body(default={})):
 @app.post("/api/projects/{pid}/{action}")
 def control(pid: str, action: str, body: dict = Body(default={})):
     p = _project(pid)
+    if p.load().get("kind") == "series":
+        if action == "replan":
+            return _restart(p, {"from": "plan"})
+        if action in ("approve", "unapprove", "chat", "chat_apply"):
+            raise HTTPException(400, f"a series has no {action}: edit its bible, or open an episode")
     if action in ("start", "resume"):
         return _submit(p, until=body.get("until"))
     if action in ("pause", "cancel"):
@@ -413,13 +521,15 @@ def _restart(p: Project, body: dict) -> dict:
     body: {"from": story|plan|refs|keyframes|clips, "new_seeds": true, "keep_uploads": true, "start": true,
            "preview": false}. With preview, only says what would be made again."""
     stage = body.get("from")
-    if stage not in agent.RESTART_STAGES:
-        raise HTTPException(400, f"from: {' | '.join(agent.RESTART_STAGES)}")
-    keep = bool(body.get("keep_uploads", True))
     d = p.load()
+    stages = ("plan", "refs") if d.get("kind") == "series" else agent.RESTART_STAGES
+    if stage not in stages:
+        raise HTTPException(400, f"from: {' | '.join(stages)}")
+    keep = bool(body.get("keep_uploads", True))
     if d.get("refused"):
         raise HTTPException(403, d["refused"])
-    if stage != "story" and stage != "plan" and p.plan() is None:
+    has_plan = (p.bible() if d.get("kind") == "series" else p.plan()) is not None
+    if stage != "story" and stage != "plan" and not has_plan:
         raise HTTPException(400, "there is no plan yet: restart from the story or the plan")
     if body.get("preview"):
         return agent.restart_scope(d, stage, keep)
@@ -448,6 +558,12 @@ def put_story(pid: str, body: dict = Body(...)):
 
 def _save_plan(p: Project, plan: Plan, note: str) -> dict:
     d = p.load()
+    sp = SR.series_of(d)
+    b = sp.bible() if sp else None
+    if b is not None:              # series characters and places are edited in the series bible only
+        changed = SR.lock(plan, b)
+        if changed:
+            p.log("kept the series version of: " + ", ".join(changed) + " (edit them on the series page)")
     probs = plan_problems(plan, d["render"])
     if probs:
         raise HTTPException(400, "; ".join(probs[:8]))
@@ -505,15 +621,34 @@ def _once(target: str, stage: str, models: dict | None) -> tuple[dict, list]:
     return {target: {"models": {stage: models}}}, [target]
 
 
+def _series_ref_guard(p: Project, key: str) -> None:
+    e = (p.load().get("refs") or {}).get(key) or {}
+    if e.get("series"):
+        raise HTTPException(400, "this picture belongs to the series: change it on the series page")
+
+
+def _ref_hard(p: Project, key: str) -> str:
+    d = p.load()
+    plan = p.bible().as_plan() if d.get("kind") == "series" and p.bible() else p.plan()
+    if plan is None:
+        raise HTTPException(400, "there is no plan yet")
+    specs = agent.ref_specs(d, plan, config.load(), p.dir)
+    if key not in specs:
+        raise HTTPException(404, f"no reference {key}")
+    return specs[key]["hard"]
+
+
 @app.post("/api/projects/{pid}/refs/{key}/regenerate")
 def ref_regen(pid: str, key: str, body: dict = Body(default={})):
     p = _project(pid)
+    _series_ref_guard(p, key)
     kind = key.split(":", 1)[0]
 
     def fn(d):
         _bump(d, key)
         if key in d["refs"]:
             d["refs"][key].update(pinned=False, user=False)
+            d["refs"][key].pop("from", None)
     p.update(fn)
     once, pin = _once(key, kind, body.get("models"))
     return _submit(p, until="keyframes", once=once, pin=pin)
@@ -596,9 +731,9 @@ async def kf_upload(pid: str, sid: str, file: UploadFile = File(...)):
 @app.post("/api/projects/{pid}/refs/{key}/upload")
 async def ref_upload(pid: str, key: str, file: UploadFile = File(...)):
     p = _project(pid)
+    _series_ref_guard(p, key)
+    hard = _ref_hard(p, key)
     out = await _save_upload(p, file, "refs", key.replace(":", "_"))
-    plan = p.plan()
-    hard = agent.specs(p.load(), plan, config.load(), p.dir)["refs"][key]["hard"]
     p.update(lambda d: d["refs"].update({key: {"file": p.rel(out), "sig": "user:" + out.name, "hard": hard,
                                               "pinned": True, "user": True, "t": time.time()}}))
     p.log(f"reference {key} replaced with an uploaded image")

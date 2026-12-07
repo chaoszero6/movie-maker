@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import config
 from . import guides as G
 from .llm import Client
-from .schema import Character, Location, Plan, Scene, Shot, plan_problems
+from .schema import Character, Location, Plan, Scene, SeriesBible, Shot, plan_problems
 
 
 class StoryOut(BaseModel):
@@ -40,6 +40,14 @@ class BibleOut(BaseModel):
     characters: list[Character]
     locations: list[Location]
     scenes: list[SceneBrief]
+
+
+class SeriesBibleOut(BaseModel):
+    title: str
+    logline: str
+    style: str
+    characters: list[Character]
+    locations: list[Location]
 
 
 class ShotsOut(BaseModel):
@@ -72,8 +80,36 @@ def write_story(llm: Client, hint: str, notes: str, render: dict, log: Callable[
     return llm.json(StoryOut, system, user, on_wait=log)
 
 
+def write_series_bible(llm: Client, premise: str, title: str, notes: str, render: dict,
+                       log: Callable[[str], None], extra: str = "") -> SeriesBible:
+    """Premise -> the series bible: title, logline, style, the main cast (with ages) and the main places."""
+    system = _fill(config.prompt_text("series"), **_ctx(render)) + extra
+    user = (f"Title the user chose: {title or '(none — choose one)'}\n\nDirecting notes:\n{notes.strip() or '(none)'}"
+            f"\n\nPremise:\n{premise.strip()}")
+
+    def check(b: SeriesBibleOut) -> list[str]:
+        probs = [f"character {c.id}: give a whole-number age" for c in b.characters if c.age is None]
+        for items, what in ((b.characters, "character"), (b.locations, "location")):
+            ids = [x.id for x in items]
+            if len(ids) != len(set(ids)):
+                probs.append(f"{what} ids must be unique")
+        if not b.characters:
+            probs.append("the series needs at least one character")
+        return probs
+
+    log("writing the series bible: style, cast and places")
+    out = llm.json(SeriesBibleOut, system, user, extra_check=check, on_wait=log)
+    b = SeriesBible.model_validate(out.model_dump())
+    for x in b.characters + b.locations:
+        x.introduced_in = ""
+    if title.strip():
+        b.title = title.strip()
+    return b
+
+
 def write_bible(llm: Client, story: str, title: str, notes: str, render: dict,
-                log: Callable[[str], None], extra: str = "", pool_ids: set[str] | None = None) -> BibleOut:
+                log: Callable[[str], None], extra: str = "", pool_ids: set[str] | None = None,
+                more_check: Callable[[BibleOut], list[str]] | None = None) -> BibleOut:
     ctx = _ctx(render)
     task = ("read the story and write the film's bible: title, logline, visual style, characters, locations, and "
             "the list of scenes (each with its location, time of day, what happens, and its screen time; the "
@@ -101,6 +137,8 @@ def write_bible(llm: Client, story: str, title: str, notes: str, render: dict,
         ids = [s.id for s in b.scenes]
         if len(ids) != len(set(ids)):
             probs.append("scene ids must be unique")
+        if more_check:
+            probs += more_check(b)
         return probs
 
     log("planning characters, locations and scenes")
@@ -162,17 +200,29 @@ class Guides:
 
 def make_plan(llm: Client, story: str, title: str, notes: str, render: dict, log: Callable[[str], None],
               existing_bible: dict | None = None, done_scenes: dict | None = None,
-              save_part: Callable[[str, dict], None] | None = None, guides: Guides | None = None) -> Plan:
-    """The whole plan. `existing_bible`/`done_scenes` resume a plan whose parts were saved earlier."""
+              save_part: Callable[[str, dict], None] | None = None, guides: Guides | None = None,
+              series_extra: str = "", more_check: Callable[[BibleOut], list[str]] | None = None,
+              series_bible: SeriesBible | None = None) -> Plan:
+    """The whole plan. `existing_bible`/`done_scenes` resume a plan whose parts were saved earlier.
+    For a series episode, `series_extra` describes the series and `more_check` adds its checks to the bible's."""
     gd = guides or Guides()
     pool = [g for g in gd.pool if gd.allow_adult or g["rating"] != "adult"]
     if existing_bible:
         bible = BibleOut.model_validate(existing_bible)
     else:
         extra = G.block(gd.film, "plan", gd.allow_adult) + G.catalogue(pool, gd.allow_adult) + gd.rule(gd.allow_adult)
-        bible = write_bible(llm, story, title, notes, render, log, extra=extra, pool_ids={g["id"] for g in pool})
+        bible = write_bible(llm, story, title, notes, render, log, extra=extra + series_extra,
+                            pool_ids={g["id"] for g in pool}, more_check=more_check)
     if save_part and not existing_bible:
         save_part("bible", bible.model_dump(mode="json"))
+    if series_bible is not None:
+        # the series' characters, places and style win before any shot is written
+        from .series import lock
+        sketch = Plan(title=bible.title, style=bible.style, characters=bible.characters, locations=bible.locations)
+        changed = lock(sketch, series_bible)
+        if changed:
+            bible.characters, bible.locations, bible.style = sketch.characters, sketch.locations, sketch.style
+            log("kept the series version of: " + ", ".join(changed))
     if title.strip():
         bible.title = title.strip()
     # now the cast is known: adult guides only for an all-adult cast

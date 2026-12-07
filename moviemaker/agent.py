@@ -23,13 +23,13 @@ from typing import Callable, Optional
 
 from . import guides as G
 from . import assemble as asm
-from . import config, rating, resources, sound, workflows
+from . import config, rating, resources, series as SR, sound, workflows
 from .comfy import Cancelled, Comfy, ComfyError
 from .gpu import GPUBusy, Manager, session
 from .keyframes import (GraphRefused, character_prompt, image_job, keyframe_prompt, keyframe_refs,
                         location_prompt)
-from .llm import LLMError, LLMRefused, client
-from .planner import Guides, make_plan, needs_story, write_story
+from .llm import LLMAborted, LLMError, LLMRefused, client
+from .planner import Guides, make_plan, needs_story, write_series_bible, write_story
 from .project import Project, film_filename, file_hash, sig, unique_path
 from .resources import ResourceLow
 
@@ -99,6 +99,8 @@ def _triggers(loras: list[dict], library: dict) -> str:
 def is_current(entry: dict | None, spec: dict, pdir: Path) -> bool:
     if not entry or not entry.get("file") or not (pdir / entry["file"]).is_file():
         return False
+    if entry.get("series"):       # a series picture copied into an episode: the series decides its size
+        return True
     if entry.get("pinned") or entry.get("user"):
         return entry.get("hard") == spec["hard"]
     return entry.get("sig") == spec["sig"]
@@ -115,18 +117,20 @@ def _dep_sig(entry: dict | None, spec: dict, pdir: Path, with_file: bool = False
     return spec["sig"]
 
 
-def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
-    """Everything the film needs, with signatures and whether the stored output is current."""
+def _qwen(r: dict) -> tuple:
+    return (int(r.get("qwen_steps", 30)), float(r.get("qwen_cfg", 4.0)), r.get("qwen_sampler", "euler"),
+            r.get("qwen_scheduler", "simple"), int(r.get("qwen_ref_resolution", 1024)))
+
+
+def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
+    """The character sheets and location plates a plan (or a series bible) needs: key -> spec."""
     r = data["render"]
     lib = settings.get("lora_library", {})
     once = once or {}
-    out = {"refs": {}, "keyframes": {}, "clips": {}, "film": None}
+    out = {}
     neg = r.get("qwen_negative", "")
-    q = (int(r.get("qwen_steps", 30)), float(r.get("qwen_cfg", 4.0)), r.get("qwen_sampler", "euler"),
-         r.get("qwen_scheduler", "simple"), int(r.get("qwen_ref_resolution", 1024)))
+    q = _qwen(r)
     extra = _image_extra_loras(data)
-
-    # -- refs
     for kind, items in (("character", plan.characters), ("location", plan.locations)):
         for it in items:
             key = f"{kind}:{it.id}"
@@ -143,7 +147,19 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
             entry = data["refs"].get(key)
             spec["current"] = is_current(entry, spec, pdir)
             spec["dep"] = _dep_sig(entry, spec, pdir)
-            out["refs"][key] = spec
+            out[key] = spec
+    return out
+
+
+def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
+    """Everything the film needs, with signatures and whether the stored output is current."""
+    r = data["render"]
+    lib = settings.get("lora_library", {})
+    once = once or {}
+    out = {"refs": ref_specs(data, plan, settings, pdir, once), "keyframes": {}, "clips": {}, "film": None}
+    neg = r.get("qwen_negative", "")
+    q = _qwen(r)
+    extra = _image_extra_loras(data)
 
     # -- keyframes
     ksize = workflows.keyframe_size(r)
@@ -232,7 +248,13 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
 
 
 def impact(data: dict, plan: Plan | None, settings: dict, pdir: Path) -> dict:
-    """What a run would redo now: counts and ids per stage."""
+    """What a run would redo now: counts and ids per stage. For a series, `plan` is its bible as a plan, and only
+    the reference pictures count."""
+    if data.get("kind") == "series":
+        if plan is None:
+            return {"plan": True, "refs": [], "keyframes": [], "clips": [], "sound": [], "film": False}
+        return {"plan": False, "refs": [k for k, s in ref_specs(data, plan, settings, pdir).items() if not s["current"]],
+                "keyframes": [], "clips": [], "sound": [], "film": False}
     if plan is None:
         return {"plan": True, "refs": [], "keyframes": [], "clips": [], "sound": [], "film": True}
     sp = specs(data, plan, settings, pdir)
@@ -290,6 +312,10 @@ def restart_from(project: Project, stage: str, *, new_seeds: bool = True, keep_u
         (project.dir / "story.txt").rename(dst)
         moved.append(dst.name)               # a hint is expanded again; a written story is copied back from the input
     if i <= 1:
+        if (project.dir / "bible.json").is_file():      # a series: its bible is written again from the premise
+            dst = unique_path(project.dir, f"bible.{t}", ".json.old")
+            (project.dir / "bible.json").rename(dst)
+            moved.append(dst.name)
         if (project.dir / "plan.json").is_file():
             dst = unique_path(project.dir, f"plan.{t}", ".json.old")
             (project.dir / "plan.json").rename(dst)
@@ -324,6 +350,8 @@ def restart_from(project: Project, stage: str, *, new_seeds: bool = True, keep_u
             d["approvals"]["plan"] = False
         if i <= 3:
             d["approvals"]["keyframes"] = False
+            if isinstance(d.get("series"), dict):
+                d["series"].pop("refs_locked", None)
         d["state"].update(stage="intake" if i <= 1 else ("keyframes" if i <= 3 else "clips"), status="idle",
                           message=f"restarting from the {stage}", error="", progress=None)
     project.update(fn)
@@ -462,6 +490,9 @@ class Runner:
         except ResourceLow as e:
             self.state(status="paused", message=str(e), progress=None)
             self.log(str(e), "error")
+        except LLMAborted as e:          # rejected on the llm-manager page: stop here, Resume tries again
+            self.state(status="cancelled", message=f"{e}. Press Resume to try again.", progress=None)
+            self.log(str(e), "error")
         except (LLMError, ComfyError, GPUBusy, GraphRefused, RuntimeError, ValueError) as e:
             self.state(status="error", error=str(e), progress=None)
             self.log(str(e), "error")
@@ -471,7 +502,18 @@ class Runner:
         finally:
             self.emit("job", {"job": None})
 
+    def _series(self):
+        """(series project, its bible) for an episode, else (None, None)."""
+        sp = SR.series_of(self.data())
+        if sp is None:
+            return None, None
+        return sp, sp.bible()
+
     def _run(self) -> None:
+        if self.data().get("kind") == "series":
+            return self._run_series()
+        if SR.series_id(self.data()) and self._series()[1] is None:
+            raise RuntimeError("this episode's series is missing or has no bible yet")
         # 1. intake
         d = self.data()
         story = self.p.story()
@@ -484,6 +526,7 @@ class Runner:
                 extra = G.block(film, "story", allow)
                 if allow and any((G.get(i) or {}).get("rating") == "adult" for i in film):
                     extra += G.ADULT_RULE
+                extra += self._series_context(SR.STORY_RULE)
                 out = write_story(self.llm("planner"), text, d.get("notes", ""), d["render"], self.log, extra=extra)
                 story = out.story
                 if not d.get("title"):
@@ -499,12 +542,20 @@ class Runner:
         if plan is None:
             self.state(stage="plan", message="planning")
             plan = self._make_plan(story)
+            sp, bible = self._series()
+            if bible is not None:
+                changed = SR.lock(plan, bible)
+                if changed:
+                    self.log("kept the series version of: " + ", ".join(changed))
             self.p.write_plan(plan)
             self.log(f"plan ready: {len(plan.characters)} characters, {len(plan.locations)} locations, "
                      f"{len(plan.shots())} shots")
             self.emit("plan", {})
         if not self.data().get("title"):
             self.p.update(lambda x: x.update(title=plan.title))
+        sp, bible = self._series()
+        if sp is not None:
+            SR.record_episode(sp, self.data(), plan)
         self._rate(plan, story)
         if self.task.until == "plan":
             raise Stop("idle", "plan ready")
@@ -514,6 +565,10 @@ class Runner:
 
         # 3/4. refs + keyframes, then review (rounds)
         self._content_gate(plan, story)
+        if sp is not None and not (self.data().get("series") or {}).get("refs_locked"):
+            linked = SR.link_refs(self.p, sp, plan)
+            if linked:
+                self.log(f"using the series pictures of {', '.join(linked)}")
         self._images(plan, story)
         if self.task.until == "keyframes":
             raise Stop("idle", "keyframes ready")
@@ -521,6 +576,8 @@ class Runner:
         if d["run_mode"] in ("pause_after_keyframes", "pause_after_plan_and_keyframes") and \
                 not d["approvals"]["keyframes"]:
             raise Stop("waiting_approval", "approve the keyframes to start the video render")
+        if sp is not None:
+            self._promote(sp, plan)
 
         # 5. clips, then the review fixes that patch or trim frames inside clips
         self._content_gate(plan, story)
@@ -532,14 +589,62 @@ class Runner:
         self._sound_fixes_done()
         self.state(stage="film", status="done", message="film ready", progress=None)
 
+    # ------------------------------------------------------------------------------------------- series
+    def _series_context(self, rule: str) -> str:
+        sp, bible = self._series()
+        if bible is None:
+            return ""
+        sd = sp.load()
+        return SR.context(sd, bible, int(self.data()["series"]["number"]), sd.get("episodes", [])) + rule
+
+    def _promote(self, sp: Project, plan: Plan) -> None:
+        """The keyframes passed: the episode's new characters and places join the series, and this episode stops
+        following later changes to the series pictures."""
+        sd = sp.load()
+        bible = sp.bible()
+        hard = {k: s["hard"] for k, s in ref_specs(sd, plan, self.settings, sp.dir).items()} if bible else {}
+        done = SR.promote(self.p, sp, plan, hard)
+        if done:
+            self.log(f"joined the series: {', '.join(done)}")
+            self.emit_raw(sp.id, "project", {})
+        self.p.update(lambda d: d["series"].update(refs_locked=True))
+
+    def _run_series(self) -> None:
+        """A series: premise -> bible (style, cast, places) -> their reference pictures. Episodes do the rest."""
+        d = self.data()
+        bible = self.p.bible()
+        premise = d["input"]["text"]
+        reason = rating.refusal(None, premise, d.get("notes", ""))
+        if reason:
+            raise Refused(reason, sticky=True)
+        if bible is None:
+            self.state(stage="plan", message="writing the series bible")
+            bible = write_series_bible(self.llm("planner"), premise, d.get("title", ""), d.get("notes", ""),
+                                       d["render"], self.log)
+            self.p.write_bible(bible)
+            self.log(f"series bible ready: {len(bible.characters)} characters, {len(bible.locations)} locations")
+            self.emit("plan", {})
+        if not self.data().get("title"):
+            self.p.update(lambda x: x.update(title=bible.title))
+        plan = bible.as_plan()
+        self._content_gate(plan, premise)
+        self.check_stop()
+        refs = [s for s in ref_specs(self.data(), plan, self.settings, self.p.dir, self.task.once).values()
+                if not s["current"]]
+        if refs:
+            self.state(stage="refs", message=f"{len(refs)} reference images to make")
+            self._gpu(lambda: self._make_images(plan, refs, []))
+        self.state(stage="refs", status="done", message="cast ready — add an episode", progress=None)
+
     # ------------------------------------------------------------------------------------------- plan
     def _make_plan(self, story: str) -> Plan:
         d = self.data()
         parts = self.p.dir / "work" / "plan_parts"
         parts.mkdir(parents=True, exist_ok=True)
+        sp, series_bible = self._series()
         sig_now = _h(story + d.get("notes", "") + json.dumps(d["render"], sort_keys=True) +
                      config.prompt_text("planner") + config.prompt_text("shot_prompt_guide") + G.signature(d) +
-                     json.dumps(G.project_conf(d), sort_keys=True))
+                     json.dumps(G.project_conf(d), sort_keys=True) + SR.bible_sig(series_bible))
         marker = parts / "inputs.sig"
         if not marker.is_file() or marker.read_text() != sig_now:
             for f in parts.glob("*.json"):
@@ -559,8 +664,11 @@ class Runner:
         conf = G.project_conf(d)
         gd = Guides(film=conf["film"], pool=G.pool(d), allow_adult=self._guides_allowed_before_cast(story),
                     vet=lambda sketch: self._vet_cast(sketch, story))
+        more = (lambda b: SR.name_clashes(b.characters, b.locations, series_bible)) if series_bible else None
         return make_plan(self.llm("planner"), story, d.get("title", ""), d.get("notes", ""), d["render"],
-                         self.log, existing_bible=bible, done_scenes=done, save_part=save_part, guides=gd)
+                         self.log, existing_bible=bible, done_scenes=done, save_part=save_part, guides=gd,
+                         series_extra=self._series_context(SR.PLAN_RULE), more_check=more,
+                         series_bible=series_bible)
 
     # ------------------------------------------------------------------------------------------ guides
     def _guides_allowed_before_cast(self, text: str) -> bool:
@@ -1069,7 +1177,7 @@ class Runner:
         for scene, shot in plan.shots():
             c = d["shots"][shot.id]["clip"]
             clips.append((self.p.dir / c["file"], c.get("mode") == "fl2va", scene.id, shot.id))
-        title = d.get("title") or plan.title
+        title = SR.film_title(d, plan)        # an episode: '<Series> – E01 – <Episode>'
         out = unique_path(self.p.dir, film_filename(title), ".mp4")
         spec = sound.effective(d)
         assets = d.get("sound_assets") or {}

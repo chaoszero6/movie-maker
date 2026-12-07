@@ -49,6 +49,7 @@ button, .btn { background: var(--panel2); color: var(--text); border: 1px solid 
   padding: 7px 13px; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; white-space: nowrap; }
 button:hover { border-color: var(--faint); }
 button:disabled { opacity: .45; cursor: default; }
+input:disabled, textarea:disabled, select:disabled { opacity: .55; cursor: not-allowed; }
 button.primary { background: var(--accent); color: #17130a; border-color: var(--accent); font-weight: 600; }
 button.primary:hover { background: var(--accent2); }
 button.danger { color: var(--err); border-color: rgba(255,93,108,.4); }
