@@ -6,7 +6,10 @@
 data/
 
 # generated per-project output: plans, images, clips, films, logs
-projects/
+# (one finished example film is committed; its work/ caches are rebuilt on demand)
+projects/*
+!projects/a-curious-grandmother-teaches-her-teenag/
+projects/a-curious-grandmother-teaches-her-teenag/work/
 
 .venv/
 __pycache__/

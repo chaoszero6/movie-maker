@@ -1,0 +1,22 @@
+{"t": 1796556964.6192567, "level": "info", "msg": "project created (hint)"}
+{"t": 1796556964.7663355, "level": "info", "msg": "writing the story from the hint"}
+{"t": 1796556972.0270922, "level": "info", "msg": "story ready"}
+{"t": 1796556972.0319798, "level": "info", "msg": "planning characters, locations and scenes"}
+{"t": 1796556987.4980843, "level": "info", "msg": "writing the shots of scene s01"}
+{"t": 1796557000.2409334, "level": "info", "msg": "writing the shots of scene s02"}
+{"t": 1796557031.0614982, "level": "info", "msg": "writing the shots of scene s03"}
+{"t": 1796557068.4742417, "level": "info", "msg": "plan ready: 2 characters, 1 locations, 3 shots"}
+{"t": 1796557068.477222, "level": "info", "msg": "rating: all_ages (character Arjun: under 18; logline: mentions a child or a minor; character arjun: mentions a child or a minor)"}
+{"t": 1796557079.6724794, "level": "info", "msg": "made character sheet: Lakshmi"}
+{"t": 1796557081.5729005, "level": "info", "msg": "made character sheet: Arjun"}
+{"t": 1796557082.5006964, "level": "info", "msg": "made location sheet: Lakshmi's Kitchen"}
+{"t": 1796557087.4410553, "level": "info", "msg": "made keyframe s01_01"}
+{"t": 1796557092.7485087, "level": "info", "msg": "made keyframe s02_01"}
+{"t": 1796557097.3092818, "level": "info", "msg": "made keyframe s03_01"}
+{"t": 1796557097.3160517, "level": "error", "msg": "keyframes are missing for s01_01, s02_01, s03_01"}
+{"t": 1796557210.6352687, "level": "info", "msg": "rendered clip s01_01"}
+{"t": 1796557243.5680006, "level": "info", "msg": "rendered clip s02_01"}
+{"t": 1796557270.3034303, "level": "info", "msg": "rendered clip s03_01"}
+{"t": 1796557270.305201, "level": "info", "msg": "assembling 3 clips at 864x480"}
+{"t": 1796557272.4817438, "level": "info", "msg": "film written: The Second Dosa.mp4 (12.0 s)"}
+{"t": 1796574558.5819767, "level": "info", "msg": "fix plan: One continuity fix: at the cut from s01_01 into s02_01, Lakshmi's flour-dusted hand reads as a glove. Only the opening frames of s02_01 need regenerating — the picture, not the sound."}

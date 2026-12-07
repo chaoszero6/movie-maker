@@ -25,6 +25,14 @@ python -m moviemaker status [<project>]
 
 `--dry-run` plans the film, then writes every ComfyUI graph to `projects/<id>/work/dry-run/` without queuing.
 
+## Example film
+
+`projects/a-curious-grandmother-teaches-her-teenag/` is a finished project, so the dashboard shows a complete film
+on first start: *The Second Dosa*, 12 s, made from the one-line hint *"A curious grandmother teaches her teenage
+grandson to make dosa on a rainy evening; the first one sticks to the pan, the second one is perfect."* It holds the
+story the LLM wrote, the shot plan, the character sheets and location plate, the keyframes, each shot's clip and
+the assembled `The Second Dosa.mp4` (draft quality: 480p, 12 steps, no pass 2).
+
 ## Pipeline
 
 1. **Story**: a hint (under `hint_words` words) is expanded into a story.

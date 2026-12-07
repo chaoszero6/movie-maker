@@ -1,0 +1,125 @@
+{
+  "title": "The Second Dosa",
+  "logline": "On a rain-soaked afternoon, a grandmother teaches her headphoned teenage grandson that the secret of a perfect dosa is not force but patience — and one failed attempt becomes the lesson.",
+  "style": "Warm intimate digital cinema, contemporary South Indian home, handheld 35mm-lens look with shallow depth of field; palette of rain-washed greys and teal outside against amber tungsten and worn green inside; soft window light with gentle steam haze; tender, tactile, close-up realism.",
+  "characters": [
+    {
+      "id": "lakshmi",
+      "name": "Lakshmi",
+      "age": 68,
+      "description": "South Indian woman of 68, round-soft face with deep laugh lines and a web of wrinkles at the eyes, warm medium-brown skin, silver-streaked black hair pulled back into a low tight bun, small dark eyes with heavy lids, slightly stooped but sturdy build, smallish height; a faint white scar on her left forearm and a thin gold thali chain at her neck.",
+      "wardrobe": "Faded dark-green cotton sari with a thin maroon border, sleeves pushed to the elbow, a flour-dusted apron tied at the waist, small gold stud earrings.",
+      "voice": "Low, unhurried Tamil-accented voice, warm and grainy, more amused than stern; speaks softly, almost under the rain."
+    },
+    {
+      "id": "arjun",
+      "name": "Arjun",
+      "age": 16,
+      "description": "Lean teenage boy, oval face still soft at the jaw, warm brown skin, thick black hair grown shaggy over the ears and falling into his eyes, heavy dark eyebrows, a faint acne mark on the right cheek; taller than his grandmother by a head, long-limbed and a little gawky.",
+      "wardrobe": "Oversized grey hoodie with the sleeves pushed up, dark shorts, large black over-ear headphones resting around his neck, one thin silver chain.",
+      "voice": "Light, cracking young voice, quick and self-conscious, trails off when he is unsure."
+    }
+  ],
+  "locations": [
+    {
+      "id": "kitchen",
+      "name": "Lakshmi's Kitchen",
+      "description": "A small, old South Indian kitchen at dusk in the rain: black granite counter worn pale at the edges, a heavy black iron tawa set on a gas ring with blue flame, steel bowls and a wet ladle, a tall window running with rain and blurred green coconut palms beyond it, white-and-teal tiled walls, a shelf of steel tins and a hanging brass ladle; one warm bulb overhead and cool grey daylight from the window."
+    }
+  ],
+  "scenes": [
+    {
+      "id": "s01",
+      "title": "The Pan Tells You",
+      "location_id": "kitchen",
+      "time_of_day": "Rainy late afternoon",
+      "summary": "Rain hammers the kitchen window. Lakshmi presses a steel bowl of batter into Arjun's hands; he stands with headphones around his neck, unsure. She taps the hot tawa with two fingers, flicks water — it sizzles and dances. \"Listen,\" she says. \"The pan tells you when.\"",
+      "target_seconds": 4.0,
+      "shots": [
+        {
+          "id": "s01_01",
+          "duration_s": 4.0,
+          "characters": [
+            "lakshmi",
+            "arjun"
+          ],
+          "location_id": "kitchen",
+          "keyframe_prompt": "Medium shot, eye level, slightly angled past the black iron tawa in the near foreground: Lakshmi stands at the left of frame, both floury hands closing around a steel bowl of pale batter, pushing it toward Arjun, who stands at the right, tall and gawky, his hands rising to accept it, chin dipped, eyes on the bowl and a flicker of uncertainty in his mouth, black headphones resting around his neck. Behind them the white-and-teal tiled wall, the rain-streaked window with blurred green coconut palms, steel tins on the shelf, the blue gas flame under the tawa. Rainy late afternoon: cool grey daylight from the window against the warm amber overhead bulb, faint steam haze over the pan. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, rain-washed greys and teal against amber tungsten and worn green. No text, captions or logos.",
+          "video_prompt": "Lakshmi presses the steel bowl firmly into Arjun's hands and lets go; he takes its weight, glances down at the batter, then back at her. Without hurry she taps the hot tawa twice with two fingers, then flicks a few drops of water onto the iron — they sizzle and dance and vanish. She looks up at him. Lakshmi, low and warm: \"Listen. The pan tells you when.\" Camera: a slow push-in toward the two of them. Sound: rain hammering the window, the hiss of the gas ring, water spitting on hot iron, a soft sustained tampura note underneath.",
+          "continuous_with_next": false,
+          "overrides": {
+            "mode": null,
+            "seed": null,
+            "pass2_enabled": null,
+            "pass2_denoise": null,
+            "keyframe_models": null,
+            "video_pass1_models": null,
+            "video_pass2_models": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "s02",
+      "title": "Don't Fight It",
+      "location_id": "kitchen",
+      "time_of_day": "Rainy late afternoon",
+      "summary": "Arjun pours batter and spreads it too slowly; it tears and glues itself to the black iron. He groans and scrapes at it with the spatula. Lakshmi gently takes the spatula from him and tilts his chin up with one floury finger. \"Don't fight it. Wait for the edges to leave.\"",
+      "target_seconds": 4.0,
+      "shots": [
+        {
+          "id": "s02_01",
+          "duration_s": 4.5,
+          "characters": [
+            "arjun",
+            "lakshmi"
+          ],
+          "location_id": null,
+          "keyframe_prompt": "Medium close-up, eye level, framed slightly from Arjun's side: Arjun stands at the right of frame at the counter, spatula gripped hard in his fist, shoulders hunched, jaw tight with frustration as he looks down at the tawa where a torn, half-spread dosa is stuck to the black iron in ragged patches. Lakshmi stands at the left edge of frame, half in, one floury hand already lifting toward his wrist, her gaze steady on his face. Lakshmi's Kitchen at rainy late afternoon: black granite counter, steel bowl of batter and wet ladle beside the gas ring, blue flame licking under the iron tawa, a tall rain-streaked window with blurred green palms beyond, warm bulb light from above mixing with cool grey daylight, faint steam haze. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, rain-washed teal outside against amber tungsten and worn green inside. No text, captions or logos.",
+          "video_prompt": "Arjun scrapes the stuck batter once, hard, with the spatula; it shreds further and he lets out a frustrated groan, \"ugh — it's stuck.\" Lakshmi's floury hand comes calmly across and closes over his, easing the spatula out of his grip; she sets it down on the counter and, with one floury fingertip under his chin, gently tilts his face up to hers. He looks at her, still breathing hard. Lakshmi, low and unhurried: \"Don't fight it. Wait for the edges to leave.\" Camera: a slow, steady push-in on the two of them. Sound: rain on the window glass, the hiss of the gas ring, wet batter spitting and scraping on hot iron, a soft sustained tampura note underneath.",
+          "continuous_with_next": false,
+          "overrides": {
+            "mode": null,
+            "seed": null,
+            "pass2_enabled": null,
+            "pass2_denoise": null,
+            "keyframe_models": null,
+            "video_pass1_models": null,
+            "video_pass2_models": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03",
+      "title": "The Second Dosa",
+      "location_id": "kitchen",
+      "time_of_day": "Rainy late afternoon",
+      "summary": "Lakshmi ladles the second dosa; Arjun spreads it in one quick spiral, and it lifts free — lace-thin and gold, crackling. Her wrinkled face breaks into a grin; she tears off a hot corner, blows on it and pops it into his mouth. The rain softens to a patter. Arjun smiles, spatula raised like a sword.",
+      "target_seconds": 4.0,
+      "shots": [
+        {
+          "id": "s03_01",
+          "duration_s": 4.0,
+          "characters": [
+            "lakshmi",
+            "arjun"
+          ],
+          "location_id": null,
+          "keyframe_prompt": "Medium shot, eye level, across the counter: Lakshmi on the left, leaning in over the tawa with a steel ladle of pale batter held just above the black iron; Arjun on the right, spatula in hand, headphones around his neck, watching the pan with his lips slightly parted in concentration. Lakshmi's Kitchen at rainy dusk: blue gas flame under the tawa, steel bowls and a wet ladle, steam curling up, the tall window behind them running with rain and blurred green palms, one warm bulb overhead against cool grey daylight. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, amber tungsten against rain-washed teal, soft steam haze. No text, captions or logos.",
+          "video_prompt": "Lakshmi tips the ladle and pours batter onto the hot tawa; Arjun's spatula sweeps it out in one quick spiral and the thin dosa sets, its lace edges lifting free and turning gold with a crackle. Lakshmi's face breaks into a wide grin; she pinches off a hot corner, blows on it once and pops it into his mouth. The rain on the window eases to a patter. Arjun chews, smiles, and lifts the spatula like a sword. Camera: a slow push-in on the two of them. Sound: rain softening to a steady patter, batter crackling and hissing on the tawa, a small pleased laugh from Lakshmi, a warm sustained tampura easing into a light, gentle melody.",
+          "continuous_with_next": false,
+          "overrides": {
+            "mode": null,
+            "seed": null,
+            "pass2_enabled": null,
+            "pass2_denoise": null,
+            "keyframe_models": null,
+            "video_pass1_models": null,
+            "video_pass2_models": null
+          }
+        }
+      ]
+    }
+  ]
+}

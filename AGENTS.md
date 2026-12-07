@@ -19,7 +19,9 @@ Input: a story or a hint. Output: `projects/<id>/<Film Title>.mp4`.
    `data/settings.json` or `.env` by hand. Never print or log API keys.
 6. **Kids' channel films aren't made here.** They live in `/root/temp/movie-maker-job`, which has its own
    instructions.
-7. Never commit `data/`, `projects/` or `.env*`. Run `.venv/bin/python -m pytest -q` before you commit code.
+7. Never commit `data/`, `projects/` or `.env*`. The one exception is the example film,
+   `projects/a-curious-grandmother-teaches-her-teenag/` (without its `work/`). Don't commit changes to it unless
+   asked. Run `.venv/bin/python -m pytest -q` before you commit code.
 
 ## 1. Check the service
 

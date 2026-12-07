@@ -1,0 +1,320 @@
+{
+  "id": "a-curious-grandmother-teaches-her-teenag",
+  "created": 1796556964.6191206,
+  "title": "The Second Dosa",
+  "film_file": "The Second Dosa.mp4",
+  "input": {
+    "kind": "hint",
+    "text": "A curious grandmother teaches her teenage grandson to make dosa on a rainy evening; the first one sticks to the pan, the second one is perfect."
+  },
+  "notes": "",
+  "run_mode": "autonomous",
+  "llm": {
+    "planner": "local",
+    "reviewer": ""
+  },
+  "render": {
+    "quality": "draft",
+    "orientation": "16:9",
+    "custom_width": 1280,
+    "custom_height": 720,
+    "pass1_resolution": "480p",
+    "pass1_steps": 12,
+    "sampler": "res_multistep",
+    "scheduler": "simple",
+    "pass2_enabled": false,
+    "pass2_scale": 1.0,
+    "pass2_steps": 4,
+    "pass2_denoise": 0.35,
+    "pass2_inherit_loras": true,
+    "ref_image_size": "match",
+    "seed_mode": "fixed",
+    "base_seed": 1234,
+    "target_length_s": 12,
+    "shot_length_s": 4,
+    "max_shot_length_s": 5,
+    "clip_mode": "auto",
+    "keyframe_size": "pass1",
+    "keyframe_width": 1344,
+    "keyframe_height": 768,
+    "qwen_steps": 8,
+    "qwen_cfg": 1.0,
+    "qwen_sampler": "euler",
+    "qwen_scheduler": "simple",
+    "qwen_turbo": true,
+    "qwen_ref_resolution": 1024,
+    "qwen_negative": "blurry, deformed face, asymmetric eyes, extra fingers, extra limbs, plastic skin, low quality, watermark, text, logo, duplicate person",
+    "keyframe_candidates": 1,
+    "audio": "keep",
+    "music_file": "",
+    "music_volume": 0.35,
+    "output_resize": "none",
+    "codec": "libx264",
+    "crf": 18,
+    "transition": "cut",
+    "crossfade_s": 0.5,
+    "title_card": false,
+    "title_card_s": 2.5
+  },
+  "models": {
+    "character": {
+      "unet": "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "clip": "qwen3vl_8b_bf16.safetensors",
+      "clip_type": "qwen_image",
+      "vae": "qwen_image_2.1_vae_bf16.safetensors",
+      "loras": []
+    },
+    "location": {
+      "unet": "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "clip": "qwen3vl_8b_bf16.safetensors",
+      "clip_type": "qwen_image",
+      "vae": "qwen_image_2.1_vae_bf16.safetensors",
+      "loras": []
+    },
+    "keyframe": {
+      "unet": "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "clip": "qwen3vl_8b_bf16.safetensors",
+      "clip_type": "qwen_image",
+      "vae": "qwen_image_2.1_vae_bf16.safetensors",
+      "loras": []
+    },
+    "video_pass1": {
+      "unet": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+      "clip_type": "minimax",
+      "vae": "minimax_h3_video_vae_fp16.safetensors",
+      "audio_vae": "minimax_h3_audio_vae_fp32.safetensors",
+      "loras": []
+    },
+    "video_pass2": {
+      "unet": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+      "upscaler": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+      "loras": [
+        {
+          "name": "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+          "strength": 1.0,
+          "enabled": true
+        }
+      ]
+    },
+    "qwen_turbo_lora": {
+      "name": "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors",
+      "strength": 1.0
+    }
+  },
+  "previews": {
+    "enabled": true,
+    "max_resolution": 640,
+    "preview_frames": 8,
+    "preview_fps": 8,
+    "jpeg_quality": 80
+  },
+  "agent": {
+    "run_mode": "pause_after_keyframes",
+    "review_keyframes": true,
+    "max_redo": 2,
+    "hint_words": 120
+  },
+  "rating": "all_ages",
+  "rating_reasons": [
+    "character Arjun: under 18",
+    "logline: mentions a child or a minor",
+    "character arjun: mentions a child or a minor"
+  ],
+  "refused": null,
+  "approvals": {
+    "plan": false,
+    "keyframes": false
+  },
+  "state": {
+    "stage": "film",
+    "status": "done",
+    "message": "film ready",
+    "error": "",
+    "progress": null
+  },
+  "refs": {
+    "character:lakshmi": {
+      "file": "refs/character_lakshmi-7623dc8f.png",
+      "sig": "7623dc8f1d924b8e",
+      "hard": "9f6e69126d896964",
+      "pinned": false,
+      "user": false,
+      "t": 1796557079.6721995
+    },
+    "character:arjun": {
+      "file": "refs/character_arjun-e2b8d77e.png",
+      "sig": "e2b8d77eff5d5f53",
+      "hard": "9f6e69126d896964",
+      "pinned": false,
+      "user": false,
+      "t": 1796557081.5724182
+    },
+    "location:kitchen": {
+      "file": "refs/location_kitchen-38a0269c.png",
+      "sig": "38a0269c9df41fcc",
+      "hard": "f5b50ffbf767562c",
+      "pinned": false,
+      "user": false,
+      "t": 1796557082.499907
+    }
+  },
+  "shots": {
+    "s01_01": {
+      "keyframe": {
+        "file": "keyframes/s01_01-cd0ce7a2.png",
+        "candidates": [
+          "keyframes/s01_01-cd0ce7a2.png"
+        ],
+        "sig": "cd0ce7a27eaf2301",
+        "hard": "f5b50ffbf767562c",
+        "pinned": false,
+        "user": false,
+        "review": null,
+        "prompt": "Lakshmi is the person in <image1>. Arjun is the person in <image2>. Keep each person exactly as in their picture: the same face, facial features, skin tone, hair, body and outfit. Each person appears once. The place is Lakshmi's Kitchen, as shown in <image3>; keep its architecture, materials and colours.\nMedium shot, eye level, slightly angled past the black iron tawa in the near foreground: Lakshmi stands at the left of frame, both floury hands closing around a steel bowl of pale batter, pushing it toward Arjun, who stands at the right, tall and gawky, his hands rising to accept it, chin dipped, eyes on the bowl and a flicker of uncertainty in his mouth, black headphones resting around his neck. Behind them the white-and-teal tiled wall, the rain-streaked window with blurred green coconut palms, steel tins on the shelf, the blue gas flame under the tawa. Rainy late afternoon: cool grey daylight from the window against the warm amber overhead bulb, faint steam haze over the pan. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, rain-washed greys and teal against amber tungsten and worn green. No text, captions or logos.\nStyle: Warm intimate digital cinema, contemporary South Indian home, handheld 35mm-lens look with shallow depth of field; palette of rain-washed greys and teal outside against amber tungsten and worn green inside; soft window light with gentle steam haze; tender, tactile, close-up realism.",
+        "t": 1796557087.440863
+      },
+      "clip": {
+        "file": "clips/s01_01-cc294240.mp4",
+        "poster": "clips/s01_01-cc294240.jpg",
+        "sig": "cc2942400b8e1cc5",
+        "hard": "c1f813f66ad6b9c2",
+        "pinned": false,
+        "user": false,
+        "mode": "i2va",
+        "t": 1796557210.6350322
+      }
+    },
+    "s02_01": {
+      "keyframe": {
+        "file": "keyframes/s02_01-4ec53e54.png",
+        "candidates": [
+          "keyframes/s02_01-4ec53e54.png"
+        ],
+        "sig": "4ec53e546b04cd0d",
+        "hard": "f5b50ffbf767562c",
+        "pinned": false,
+        "user": false,
+        "review": null,
+        "prompt": "Arjun is the person in <image1>. Lakshmi is the person in <image2>. Keep each person exactly as in their picture: the same face, facial features, skin tone, hair, body and outfit. Each person appears once. The place is Lakshmi's Kitchen, as shown in <image3>; keep its architecture, materials and colours.\nMedium close-up, eye level, framed slightly from Arjun's side: Arjun stands at the right of frame at the counter, spatula gripped hard in his fist, shoulders hunched, jaw tight with frustration as he looks down at the tawa where a torn, half-spread dosa is stuck to the black iron in ragged patches. Lakshmi stands at the left edge of frame, half in, one floury hand already lifting toward his wrist, her gaze steady on his face. Lakshmi's Kitchen at rainy late afternoon: black granite counter, steel bowl of batter and wet ladle beside the gas ring, blue flame licking under the iron tawa, a tall rain-streaked window with blurred green palms beyond, warm bulb light from above mixing with cool grey daylight, faint steam haze. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, rain-washed teal outside against amber tungsten and worn green inside. No text, captions or logos.\nStyle: Warm intimate digital cinema, contemporary South Indian home, handheld 35mm-lens look with shallow depth of field; palette of rain-washed greys and teal outside against amber tungsten and worn green inside; soft window light with gentle steam haze; tender, tactile, close-up realism.",
+        "t": 1796557092.7480989
+      },
+      "clip": {
+        "file": "clips/s02_01-d5066a9b.mp4",
+        "poster": "clips/s02_01-d5066a9b.jpg",
+        "sig": "d5066a9b9f4e9ab0",
+        "hard": "e1168f77a86785e1",
+        "pinned": false,
+        "user": false,
+        "mode": "i2va",
+        "t": 1796557243.5674355
+      }
+    },
+    "s03_01": {
+      "keyframe": {
+        "file": "keyframes/s03_01-0dd0e82f.png",
+        "candidates": [
+          "keyframes/s03_01-0dd0e82f.png"
+        ],
+        "sig": "0dd0e82f4f16ff39",
+        "hard": "f5b50ffbf767562c",
+        "pinned": false,
+        "user": false,
+        "review": null,
+        "prompt": "Lakshmi is the person in <image1>. Arjun is the person in <image2>. Keep each person exactly as in their picture: the same face, facial features, skin tone, hair, body and outfit. Each person appears once. The place is Lakshmi's Kitchen, as shown in <image3>; keep its architecture, materials and colours.\nMedium shot, eye level, across the counter: Lakshmi on the left, leaning in over the tawa with a steel ladle of pale batter held just above the black iron; Arjun on the right, spatula in hand, headphones around his neck, watching the pan with his lips slightly parted in concentration. Lakshmi's Kitchen at rainy dusk: blue gas flame under the tawa, steel bowls and a wet ladle, steam curling up, the tall window behind them running with rain and blurred green palms, one warm bulb overhead against cool grey daylight. Warm intimate digital cinema, handheld 35mm look, shallow depth of field, amber tungsten against rain-washed teal, soft steam haze. No text, captions or logos.\nStyle: Warm intimate digital cinema, contemporary South Indian home, handheld 35mm-lens look with shallow depth of field; palette of rain-washed greys and teal outside against amber tungsten and worn green inside; soft window light with gentle steam haze; tender, tactile, close-up realism.",
+        "t": 1796557097.30869
+      },
+      "clip": {
+        "file": "clips/s03_01-f63640a0.mp4",
+        "poster": "clips/s03_01-f63640a0.jpg",
+        "sig": "f63640a0782b5d10",
+        "hard": "c1f813f66ad6b9c2",
+        "pinned": false,
+        "user": false,
+        "mode": "i2va",
+        "t": 1796557270.3031912
+      }
+    }
+  },
+  "content_ok": [
+    "300d371fb617db28",
+    "3751f0bfd13d3a24",
+    "3a17d592be4a9071",
+    "544a154c01fc54c5",
+    "5e0962308b9a4e99",
+    "60c946f2223cee8a",
+    "6774ddf8ab69cfda",
+    "737483a36683c411",
+    "845a7161928933f6",
+    "86eb73e19b7b568e",
+    "b40c3b247c30e456",
+    "b9a103a15c475006",
+    "ba6e5b1f3297ee96",
+    "bb3bebcb49e1ee1b",
+    "f06bc1390026e748",
+    "f13da48c7b5a5ab1"
+  ],
+  "updated": 1796574624.7845967,
+  "film": {
+    "sig": "b7db90dc3d5e3c6e",
+    "file": "The Second Dosa.mp4",
+    "poster": "The Second Dosa.jpg",
+    "timeline": [
+      {
+        "shot": "s01_01",
+        "scene": "s01",
+        "frames": 90,
+        "duration": 3.75,
+        "clip_frames": 90,
+        "trimmed_last": false,
+        "start": 0.0,
+        "end": 3.75
+      },
+      {
+        "shot": "s02_01",
+        "scene": "s02",
+        "frames": 107,
+        "duration": 4.458333333333333,
+        "clip_frames": 107,
+        "trimmed_last": false,
+        "start": 3.75,
+        "end": 8.2083
+      },
+      {
+        "shot": "s03_01",
+        "scene": "s03",
+        "frames": 90,
+        "duration": 3.75,
+        "clip_frames": 90,
+        "trimmed_last": false,
+        "start": 8.2083,
+        "end": 11.9583
+      }
+    ],
+    "t": 1796557272.7064645
+  },
+  "review": {
+    "comments": [],
+    "fix_plan": {
+      "summary": "One continuity fix: at the cut from s01_01 into s02_01, Lakshmi's flour-dusted hand reads as a glove. Only the opening frames of s02_01 need regenerating — the picture, not the sound.",
+      "fixes": [
+        {
+          "comment_id": "c6574469533",
+          "action": "patch",
+          "shot_id": "s02_01",
+          "start_frame": 0,
+          "end_frame": 22,
+          "prompt": "Close on the tawa: Arjun scrapes the stuck batter once, hard, with the spatula and it shreds further. Lakshmi's bare hand comes calmly across from the left edge of frame — warm brown skin, dry white flour dusted across the knuckles and palm, no glove, no fabric — and closes over his fist, easing the spatula out of his grip. Camera holds a slow, steady push-in; the flour on her hand matches the floury hands he was handed the bowl by a moment earlier.",
+          "keep": "video",
+          "layer": null,
+          "changes": {},
+          "ref_shot": null,
+          "reason": "Her hand is regenerated as a bare, flour-dusted hand so it matches the end of the previous shot instead of looking gloved.",
+          "id": "f271635242",
+          "enabled": true,
+          "clip_frames": 107
+        }
+      ]
+    }
+  }
+}
