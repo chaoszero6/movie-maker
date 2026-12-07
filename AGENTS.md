@@ -157,7 +157,119 @@ An edit marks stale only what depends on it. Nothing else is rendered again.
   writer. `GET /api/guides` lists them. Use an existing guide that fits before you write a new one. An adult guide
   is refused unless every character is an adult with a stated age.
 
-## 7. Troubleshooting
+## 7. Everything else the dashboard does
+
+The browser uses only the REST API below. An agent can do everything a person can do, as long as it calls the API
+the same way. `<id>` is the project id.
+
+**Sound** (Project → Sound). A sound change only marks layers stale. Run `POST .../resume` to make them and
+reassemble the film.
+- `GET .../sound` returns the current `spec`, and also:
+  - `assets`, the sounds already made, each with its length;
+  - `todo`, the stale sounds;
+  - `engines`, which sound engines are on disk (an engine with `ok: false` can't be used: rule 3);
+  - `voices`, the library voices;
+  - `timeline` and `shots`.
+- `PATCH /api/projects/<id> {"sound": {...}}` changes the spec. **Each top-level key you send replaces the old
+  one entirely.** To add a narration line, send the whole `narration` list: the old lines plus the new one.
+  - `video`: `{"mode": "full" | "dialogue" | "effects" | "off", "volume": 1.0}` is the sound H3 made for the
+    clips. `dialogue` keeps only the voices. `effects` keeps everything except the voices (use it for
+    narration-led films).
+  - `music`: a list of `{"id", "file", "shot": null|"<sid>", "offset", "length_s": null, "volume", "fade_in",
+    "fade_out", "loop"}`. `shot: null` starts at the beginning of the film. `offset` is seconds into the shot.
+    `file` must already be uploaded.
+  - `narration`: a list of `{"id", "shot", "offset", "text", "lang": "Auto", "speed", "volume", "voice": {...}}`.
+    `voice.kind` is one of:
+    - `design`, with `gender`, `age`, `pitch`, `style` and `accent`. Values:
+      - `gender`: `male`, `female`;
+      - `age`: `child`, `teenager`, `young adult`, `middle-aged`, `elderly`;
+      - `pitch`: from `very low pitch` to `very high pitch`;
+      - `style`: `whisper`;
+      - `accent`: e.g. `indian accent`;
+      - `"None"` for any you don't want to set.
+    - `clone`, with `ref` (an audio file) and `ref_text` (its words; leave it empty and they are transcribed).
+    - `library`, with `library` (a name from `voices`).
+
+    Instead of a voice, you can give `file`, a recording that was uploaded.
+  - `sfx`: a list of `{"id", "shot", "offset", "volume"}`, plus either a `file` or a `prompt`. With a prompt, also
+    send `duration` and `match_picture` (true makes the effect follow the shot's picture).
+  - `revoice`: a list of `{"shot", "ref", "ref_text", "text"}`. The shot's lines are said again in the voice from
+    `ref`.
+  - `duck` `{"enabled", "amount_db"}`, `narration_ducks_video_db` and `loudnorm` control the final mix.
+- Uploads are multipart:
+  - `curl -F file=@track.mp3 '.../uploads/audio?kind=music'` (`kind` is `music`, `narration`, `sfx` or
+    `voice`). It returns `{"file": ...}`: put that path in the spec.
+  - `POST .../sound/voice_from_clip {"shot": "<sid>", "start": 0.5, "end": 4.0}` cuts a voice reference from a
+    clip. It needs at least 1 s of speech.
+  - `POST .../sound/transcribe {"file": "<path in the project>"}` returns the words that are spoken.
+  - `POST .../review/separate` splits every clip's voices from its other sounds, so they show apart in the
+    review. This is a GPU job.
+
+**Uploading your own pictures** (multipart, PNG, JPEG or WebP). The image is pinned and replaces the generated
+one:
+- `curl -F file=@frame.png .../shots/<sid>/keyframe/upload`
+- `curl -F file=@face.png .../refs/character:<id>/upload` (also works for `location:<id>`)
+
+**Other models for one asset.** Regenerate and rerender also take
+`{"models": {"unet": "...", "loras": [{"name": "...", "strength": 1.0}]}}`. A clip takes
+`{"models": {"video_pass1": {...}, "video_pass2": {...}}}`. `GET /api/options/comfy` lists the models and LoRAs
+on disk, with their ratings. An all-ages film can only use LoRAs rated `all_ages`.
+
+**Review comments**
+- `GET .../review` returns the film's timeline, tracks and comments.
+- `PUT .../review/comments/<cid>` changes a comment. You can send any of `text`, `track`, `category`, `status`,
+  `start` and `end`.
+- `DELETE .../review/comments/<cid>` removes a comment. This deletes only the comment, not a file.
+- `POST .../unapprove {"what": "plan"|"keyframes"}` takes back an approval.
+
+**Guides** (Guides page)
+- `GET /api/guides` lists them. `GET /api/guides/<gid>` returns one.
+- `POST /api/guides` creates one. Body: `{"title", "description", "rating": "all_ages"|"adult", "stages": ["story",
+  "plan", "shots", "chat", "fixes"], "tags": [...], "body": "markdown"}`. `PUT /api/guides/<gid>` changes one.
+- Write `description` as *when to use it*. The planner reads it when it assigns guides to scenes.
+- A guide whose text has sexual words is rated adult, and that rating is locked.
+- `curl -F files=@a.md -F files=@b.md /api/guides/import` imports `.md` files that have front matter.
+- `POST /api/guides/<gid>/duplicate` copies a guide. `.../archive` moves it to `data/guides/archive/` (nothing is
+  deleted).
+- To attach guides to a film: `PATCH /api/projects/<id> {"guides": {"film": [ids], "pool": [ids], "pool_all": false}}`.
+
+**Prompts** (Settings → Prompts)
+- `GET /api/prompts` lists them: `planner`, `shot_prompt_guide`, `reviewer`, `hint`, `content_check`, `director`
+  and `fix_planner`.
+- `PUT /api/prompts/<name> {"text": "..."}` saves an edited copy to `data/prompts/`.
+- `POST /api/prompts/<name>/reset` goes back to the default, and keeps your copy as `.bak`.
+- Ask the user before you change a prompt. A prompt change affects every film.
+
+**Settings** (Settings page). These affect every film, so ask the user before you change them.
+- `GET /api/settings` returns them. API keys come back masked.
+- `PUT /api/settings` sends only the sections you change, and they are merged in. Two exceptions:
+  `lora_library` and `model_presets` are replaced as a whole, so send all of each.
+  - An LLM profile's key changes only when you send a new `api_key`.
+  - Never send `profiles_complete: true`: it deletes every profile you leave out.
+- The sections are:
+  - `llm` (`planner`, `reviewer`, `profiles`);
+  - `connections`;
+  - `models` (default models per stage);
+  - `render` (defaults for new films);
+  - `agent` (`run_mode`, `review_keyframes`, `max_redo`, `hint_words`, `min_free_disk_gb`, `min_free_ram_gb`);
+  - `previews`;
+  - `dashboard` (host, port, token).
+- To check them:
+  - `POST /api/settings/test/llm {"name": "<profile>"}`;
+  - `POST /api/settings/test/comfy`;
+  - `POST /api/settings/test/manager`;
+  - `POST /api/options/llm {"name": "<profile>"}` lists that provider's models.
+- Other read-only calls:
+  - `GET /api/defaults` returns the render defaults, quality presets, run modes and clip modes;
+  - `POST /api/sizes {render}` returns the pixel sizes and shot frames a render setting gives.
+
+**What an agent can't do that a person can.** An agent can't watch motion or listen to the film.
+- To check the picture, cut frames out of the film and look at them:
+  `ffmpeg -ss 12.5 -i "projects/<id>/<Title>.mp4" -frames:v 1 <scratch>/f.png`.
+- Judge the sound from the plan and from `sound/transcribe`. Ask the user to check lip sync, voices and music
+  by ear.
+
+## 8. Troubleshooting
 
 | symptom | likely cause → fix |
 |---|---|
@@ -170,7 +282,7 @@ An edit marks stale only what depends on it. Nothing else is rendered again.
 | sound engine "not available" | Its model isn't on disk. Don't download it without the user's agreement (rule 3). |
 | `PUT .../plan` returns 403 | The plan was refused (rule 1). Don't change ages to get around it. |
 
-## 8. Working on the code
+## 9. Working on the code
 
 ```
 moviemaker/  agent.py (state machine + worker), planner, keyframes, reviewer, render, workflows (ComfyUI graphs
