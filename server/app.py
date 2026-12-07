@@ -385,6 +385,8 @@ def control(pid: str, action: str, body: dict = Body(default={})):
         p.update(lambda d: d["approvals"].update(plan=False, keyframes=False))
         p.log("re-planning from the story (the old plan is kept as plan.<time>.json.old)")
         return _submit(p, until="plan" if p.load()["run_mode"] != "autonomous" else None)
+    if action == "restart":
+        return _restart(p, body)
     if action == "chat":
         msg = (body.get("message") or "").strip()
         if not msg:
@@ -404,6 +406,34 @@ def control(pid: str, action: str, body: dict = Body(default={})):
         new = agent.apply_ops(plan, ops)
         return _save_plan(p, new, f"director chat applied {len(ops)} change(s)")
     raise HTTPException(404, f"unknown action {action}")
+
+
+def _restart(p: Project, body: dict) -> dict:
+    """Stop the project (interrupting the current job), then make it again from the chosen stage.
+    body: {"from": story|plan|refs|keyframes|clips, "new_seeds": true, "keep_uploads": true, "start": true,
+           "preview": false}. With preview, only says what would be made again."""
+    stage = body.get("from")
+    if stage not in agent.RESTART_STAGES:
+        raise HTTPException(400, f"from: {' | '.join(agent.RESTART_STAGES)}")
+    keep = bool(body.get("keep_uploads", True))
+    d = p.load()
+    if d.get("refused"):
+        raise HTTPException(403, d["refused"])
+    if stage != "story" and stage != "plan" and p.plan() is None:
+        raise HTTPException(400, "there is no plan yet: restart from the story or the plan")
+    if body.get("preview"):
+        return agent.restart_scope(d, stage, keep)
+    worker.stop(p.id, "cancel")
+    deadline = time.time() + 90
+    while worker.current is not None and worker.current.p.id == p.id:
+        if time.time() > deadline:
+            raise HTTPException(409, "the current job is still stopping; try again in a moment")
+        time.sleep(0.5)
+    out = agent.restart_from(p, stage, new_seeds=bool(body.get("new_seeds", True)), keep_uploads=keep)
+    _emit_state(p)
+    if body.get("start", True):
+        _submit(p)
+    return out | {"project": _view(p)}
 
 
 # ------------------------------------------------------------------------------------------- story, plan

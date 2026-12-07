@@ -83,6 +83,51 @@ function confirmBox(title, text, okLabel = "Continue") {
     $(".modal-back:last-child .ghost").addEventListener("click", () => res(false));
   });
 }
+// Stop the project and make it again from a chosen stage. Nothing is deleted: the server sets old files aside.
+const RESTART_STAGES = [
+  ["story", "Story", "Write the story again from your hint (a written story is used as it is), then a new plan and everything after it."],
+  ["plan", "Plan", "Keep the story; write a new plan, then every image and clip again."],
+  ["refs", "Character & location images", "Keep the plan; draw the character sheets and location plates again, then the keyframes and clips."],
+  ["keyframes", "Keyframes", "Keep the plan and the character/location images; draw every keyframe again, then the clips."],
+  ["clips", "Clips", "Keep everything up to the keyframes; render every clip again."]];
+function restartDialog(pid, P, done) {
+  const hasPlan = !!P.plan;
+  let stage = hasPlan ? "keyframes" : "story";
+  const opts = { new_seeds: true, keep_uploads: true };
+  const scope = h("div", { class: "muted small", style: { minHeight: "1.4em", marginTop: "8px" } });
+  const preview = async () => {
+    scope.textContent = "…";
+    try {
+      const r = await API.post(`/api/projects/${pid}/restart`, { from: stage, keep_uploads: opts.keep_uploads, preview: true });
+      const parts = [r.story && "the story", r.plan && "the plan", `${r.refs.length} character/location images`, `${r.keyframes.length} keyframes`, `${r.clips.length} clips`].filter(Boolean);
+      scope.textContent = `Made again: ${parts.join(", ")} (plus the sound and film that depend on them). Old files stay on disk.`;
+    } catch (e) { scope.textContent = e.message; }
+  };
+  const list = h("div", { class: "col", style: { gap: "6px" } }, RESTART_STAGES.map(([k, l, hint]) => {
+    const disabled = !hasPlan && !["story", "plan"].includes(k);
+    const r = h("input", { type: "radio", name: "restart-from", value: k, checked: k === stage, disabled });
+    r.addEventListener("change", () => { stage = k; preview(); });
+    return h("label", { class: "card", style: { margin: 0, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.5 : 1, display: "flex", gap: "10px", alignItems: "flex-start" } },
+      r, h("div", {}, h("b", {}, l), h("div", { class: "small muted" }, hint)));
+  }));
+  const chkBox = (label, key, hint) => {
+    const c = h("input", { type: "checkbox", checked: opts[key] });
+    c.addEventListener("change", () => { opts[key] = c.checked; preview(); });
+    return h("label", { class: "row small", title: hint }, c, label);
+  };
+  const running = ["running", "queued"].includes(P.state.status);
+  modal("Restart from…", h("div", {},
+    running ? h("div", { class: "notice warn", style: { marginBottom: "10px" } }, "The current job is stopped first.") : null,
+    list,
+    h("div", { class: "row", style: { marginTop: "10px", gap: "18px" } },
+      chkBox("New seeds", "new_seeds", "Without new seeds the same prompts give the same pictures back"),
+      chkBox("Keep images I uploaded", "keep_uploads", "Uploaded keyframes and character/location images are kept (not from the story or plan)")),
+    scope), [["⟲ Restart", async () => {
+      const r = await act(() => API.post(`/api/projects/${pid}/restart`, { from: stage, ...opts }), `Restarting from the ${stage}`);
+      done(r.project);
+    }, "primary"]]);
+  preview();
+}
 function lightbox(src, video) {
   const back = h("div", { class: "modal-back lightbox", onclick: () => back.remove() },
     video ? h("video", { src, controls: true, autoplay: true }) : h("img", { src }));
@@ -457,6 +502,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       const what = !P.approvals.plan && P.run_mode === "pause_after_plan_and_keyframes" && ["plan", "intake"].includes(st.stage) ? "plan" : "keyframes";
       ctl.append(h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/approve`, { what }), "Approved — continuing") }, what === "plan" ? "✓ Approve plan" : "✓ Approve keyframes & render"));
     }
+    if (s !== "refused") ctl.append(h("button", { onclick: () => restartDialog(pid, P, (np) => { P = np; drawHeader(); }) }, "⟲ Restart from…"));
     if (P.film?.file) ctl.append(h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "▶ Review film")));
     header.append(
       h("div", { class: "page-head" }, h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),

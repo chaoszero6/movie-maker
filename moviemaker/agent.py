@@ -244,6 +244,97 @@ def impact(data: dict, plan: Plan | None, settings: dict, pdir: Path) -> dict:
             "film": not sp["film"]["current"]}
 
 
+# =========================================================================================== restart
+RESTART_STAGES = ("story", "plan", "refs", "keyframes", "clips")
+
+
+def _kept_upload(entry: dict | None, keep_uploads: bool) -> bool:
+    return bool(keep_uploads and entry and entry.get("user"))
+
+
+def restart_scope(data: dict, stage: str, keep_uploads: bool = True) -> dict:
+    """What restart_from(stage) would make again, from what exists now."""
+    if stage not in RESTART_STAGES:
+        raise ValueError(f"restart from one of: {', '.join(RESTART_STAGES)}")
+    i = RESTART_STAGES.index(stage)
+    shots = data.get("shots") or {}
+    early = i <= 1                       # a new story or plan: nothing made from the old plan is kept
+    return {
+        "story": i == 0,
+        "plan": i <= 1,
+        "refs": [k for k, e in (data.get("refs") or {}).items() if early or (i <= 2 and not _kept_upload(e, keep_uploads))],
+        "keyframes": [sid for sid, st in shots.items() if st.get("keyframe") and
+                      (early or (i <= 3 and not _kept_upload(st["keyframe"], keep_uploads)))],
+        "clips": [sid for sid, st in shots.items() if st.get("clip")],
+    }
+
+
+def restart_from(project: Project, stage: str, *, new_seeds: bool = True, keep_uploads: bool = True) -> dict:
+    """Make the film again from `stage` on: story, plan, refs (character sheets and location plates), keyframes
+    or clips. That stage and every later one start fresh; earlier ones are kept.
+
+    Nothing is deleted. The old story and plan are renamed to *.old; images and clips stay in their folders and
+    are only forgotten by the project. With new_seeds, every forgotten image and clip gets a new seed, so the
+    same prompt does not give the same picture back. With keep_uploads, images the user uploaded are kept
+    (except from story or plan, where they belonged to the old plan). Sound layers and the film are made again
+    only where they depend on what changed; an earlier film is never overwritten.
+
+    The caller must make sure no run of this project is in progress."""
+    data = project.load()
+    scope = restart_scope(data, stage, keep_uploads)
+    i = RESTART_STAGES.index(stage)
+    t = int(time.time())
+    moved = []
+    if i == 0 and (project.dir / "story.txt").is_file():
+        dst = unique_path(project.dir, f"story.{t}", ".txt.old")
+        (project.dir / "story.txt").rename(dst)
+        moved.append(dst.name)               # a hint is expanded again; a written story is copied back from the input
+    if i <= 1:
+        if (project.dir / "plan.json").is_file():
+            dst = unique_path(project.dir, f"plan.{t}", ".json.old")
+            (project.dir / "plan.json").rename(dst)
+            moved.append(dst.name)
+        parts = project.dir / "work" / "plan_parts"
+        if parts.is_dir():                       # the planner reuses finished scenes: set them aside too
+            dst = unique_path(project.dir / "work", f"plan_parts.{t}", ".old")
+            parts.rename(dst)
+            moved.append(f"work/{dst.name}")
+
+    def fn(d):
+        offs = d.setdefault("seed_offsets", {})
+
+        def bump(target: str) -> None:
+            if new_seeds:
+                offs[target] = int(offs.get(target, 0)) + 1
+        for key in scope["refs"]:
+            d["refs"].pop(key, None)
+            bump(key)
+        for sid in scope["keyframes"]:
+            st = d["shots"].get(sid) or {}
+            st.pop("keyframe", None)
+            st.pop("review_tries", None)
+            st.pop("fix", None)
+            bump(f"keyframe:{sid}")
+        for sid in scope["clips"]:
+            (d["shots"].get(sid) or {}).pop("clip", None)
+            bump(f"clip:{sid}")
+            bump(f"clip:{sid}:p2")
+        if i <= 1:
+            d["refs"], d["shots"] = {}, {}
+            d["approvals"]["plan"] = False
+        if i <= 3:
+            d["approvals"]["keyframes"] = False
+        d["state"].update(stage="intake" if i <= 1 else ("keyframes" if i <= 3 else "clips"), status="idle",
+                          message=f"restarting from the {stage}", error="", progress=None)
+    project.update(fn)
+    parts = [f"{len(scope['refs'])} reference images", f"{len(scope['keyframes'])} keyframes",
+             f"{len(scope['clips'])} clips"]
+    project.log(f"restart from the {stage}: forgot {', '.join(parts)}"
+                + (f"; set aside {', '.join(moved)}" if moved else "")
+                + ("" if new_seeds else " (same seeds)"))
+    return dict(scope, moved=moved)
+
+
 # =========================================================================================== plan edits
 def apply_ops(plan: Plan, ops: list[Op]) -> Plan:
     p = Plan.model_validate(plan.model_dump(mode="json"))

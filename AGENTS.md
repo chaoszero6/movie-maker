@@ -69,6 +69,7 @@ curl -s -X POST 127.0.0.1:8620/api/projects -H 'Content-Type: application/json' 
 .venv/bin/python -m moviemaker status [<id>]
 .venv/bin/python -m moviemaker run <id> [--until plan|keyframes]
 .venv/bin/python -m moviemaker approve <id> plan|keyframes                   # then `run <id>` again
+.venv/bin/python -m moviemaker restart <id> --from keyframes [--same-seeds] [--drop-uploads] [--no-run]
 ```
 On the command line, `--quality` applies the whole preset. Text under 120 words (`hint_words`) is treated as a hint.
 
@@ -95,7 +96,22 @@ On the command line, `--quality` applies the whole preset. Text under 120 words 
 | `done` | the film is ready | `film.file` is the mp4, relative to `projects/<id>/` |
 
 Stages, in order: `intake` (story) → `plan` → `refs` → `keyframes` (`review`) → `clips` → `fixes` → `sound` → `film`.
-Controls: `POST /api/projects/<id>/{start|resume|pause|cancel|replan|approve|unapprove}`.
+Controls: `POST /api/projects/<id>/{start|resume|pause|cancel|replan|approve|unapprove|restart}`.
+
+**Stop and start again from a stage.** `POST .../restart {"from": "story"|"plan"|"refs"|"keyframes"|"clips"}`
+interrupts the current job and makes that stage and every later one fresh. The earlier stages are kept.
+- `"new_seeds": true` (the default) gives the redone images and clips new seeds. Without new seeds, the same
+  prompts give the same pictures back.
+- `"keep_uploads": true` (the default) keeps the images the user uploaded. From `story` or `plan`, uploads are
+  never kept, because they belonged to the old plan.
+- `"start": false` resets the project without queuing it.
+- `"preview": true` only returns what would be made again, and changes nothing. Call it first.
+- Nothing is deleted. The old story and plan are renamed to `*.old`, and old images and clips stay in their
+  folders; the project just stops using them. An earlier film is never overwritten.
+- A restart from `story` writes the story again from the hint. When the input was a written story, it is
+  copied back as it was.
+- Restarting a whole stage costs much more GPU time than the single-asset fixes in §5. Use those when only a
+  few shots are bad.
 Files: `GET /api/projects/<id>/file?path=keyframes/...`, or read `projects/<id>/` directly (`project.json`,
 `story.txt`, `plan.json`, `refs/`, `keyframes/`, `clips/`).
 

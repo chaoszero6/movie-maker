@@ -5,6 +5,7 @@
                              [--quality draft|final] [--orientation 9:16] [--planner claude] [--dry-run]
     python -m moviemaker run <project> [--until plan|keyframes]  run (or resume) a project here
     python -m moviemaker approve <project> plan|keyframes
+    python -m moviemaker restart <project> --from story|plan|refs|keyframes|clips [--same-seeds] [--no-run]
     python -m moviemaker status [<project>]
 """
 from __future__ import annotations
@@ -67,6 +68,12 @@ def main(argv: list[str] | None = None) -> int:
     a = sub.add_parser("approve")
     a.add_argument("project")
     a.add_argument("what", choices=("plan", "keyframes"))
+    rs = sub.add_parser("restart", help="make the film again from a stage on (nothing is deleted)")
+    rs.add_argument("project")
+    rs.add_argument("--from", dest="stage", required=True, choices=agent.RESTART_STAGES)
+    rs.add_argument("--same-seeds", action="store_true", help="keep the seeds (default: new seeds)")
+    rs.add_argument("--drop-uploads", action="store_true", help="also make again the images you uploaded")
+    rs.add_argument("--no-run", action="store_true")
     s = sub.add_parser("status")
     s.add_argument("project", nargs="?")
     args = ap.parse_args(argv)
@@ -105,6 +112,16 @@ def main(argv: list[str] | None = None) -> int:
         Project(args.project).update(lambda d: d["approvals"].update({args.what: True}))
         print(f"{args.what} approved; run `python -m moviemaker run {args.project}` or press Resume")
         return 0
+    if args.cmd == "restart":
+        p = Project(args.project)
+        if p.load()["state"]["status"] in ("running", "queued"):
+            print("this project is running in the dashboard: use Restart there (one worker only)")
+            return 1
+        out = agent.restart_from(p, args.stage, new_seeds=not args.same_seeds, keep_uploads=not args.drop_uploads)
+        print(f"restart from the {args.stage}: {len(out['refs'])} reference images, {len(out['keyframes'])} "
+              f"keyframes, {len(out['clips'])} clips will be made again" +
+              (f"; set aside {', '.join(out['moved'])}" if out["moved"] else ""))
+        return 0 if args.no_run else _run(p.id, None)
     if args.cmd == "status":
         items = [Project(args.project).load()] if args.project else list_projects()
         for d in items:
