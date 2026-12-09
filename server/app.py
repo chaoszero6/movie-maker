@@ -6,28 +6,31 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import re
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from moviemaker import agent, config, rating, resources, sound, workflows
+from moviemaker import agent, config, poses, rating, resources, sound, workflows
 from moviemaker import series as SR
 from moviemaker import guides as G
 from moviemaker.comfy import Comfy
 from moviemaker.gpu import Manager
 from moviemaker.llm import LLMError, client
+from moviemaker.planner import clean_required
 from moviemaker.project import Project, film_filename, list_projects, new_project, unique_path
 from moviemaker.reviewer import Op
-from moviemaker.schema import Plan, SeriesBible, bible_problems, plan_problems
+from moviemaker.schema import QMA_DISTANCES, QMA_ELEVATIONS, QMA_VIEWS, Plan, SeriesBible, bible_problems, continuity_problems, plan_problems
 
 STATIC = Path(__file__).parent / "static"
 OBJECT_INFO_CACHE = config.DATA / "object_info.json"
@@ -121,6 +124,7 @@ def _view(p: Project) -> dict:
         imp = {"error": str(e)}
     d["story"] = p.story()
     d["plan"] = plan.model_dump(mode="json") if plan else None
+    d["continuity_warnings"] = continuity_problems(plan) if plan else []
     d["impact"] = imp
     d["sizes"] = {"pass1": workflows.pass1_size(d["render"]), "final": workflows.final_size(d["render"]),
                   "keyframe": workflows.keyframe_size(d["render"]), "output": workflows.output_size(d["render"])}
@@ -158,6 +162,18 @@ def _series_view(p: Project, d: dict) -> dict:
 def _emit_state(p: Project) -> None:
     bus.emit(p.id, "state", {"state": p.load()["state"]})
     bus.emit(p.id, "project", {})
+
+
+def _stop_and_wait(p: Project, seconds: float = 90) -> None:
+    """Cancel this project's running or queued work (ComfyUI is interrupted) and wait until the worker lets go."""
+    worker.stop(p.id, "cancel")
+    end = time.time() + seconds
+    while time.time() < end:
+        cur = worker.current
+        if not (cur and cur.p.id == p.id) and p.id not in worker.queue_list():
+            return
+        time.sleep(0.5)
+    raise HTTPException(409, "the running job did not stop in time; try again in a moment")
 
 
 def _submit(p: Project, until: str | None = None, once: dict | None = None, pin: list | None = None) -> dict:
@@ -246,7 +262,7 @@ def defaults():
             "llm": {"planner": s["llm"]["planner"], "reviewer": s["llm"]["reviewer"],
                     "profiles": {k: {"model": v.get("model"), "vision": v.get("vision"), "provider": v.get("provider")}
                                  for k, v in s["llm"]["profiles"].items()}},
-            "run_modes": config.RUN_MODES, "clip_modes": config.CLIP_MODES, "sizes": workflows.SIZES}
+            "run_modes": config.RUN_MODES, "paces": list(config.PACES), "clip_modes": config.CLIP_MODES, "sizes": workflows.SIZES}
 
 
 @app.post("/api/sizes")
@@ -286,6 +302,8 @@ def create(body: dict = Body(...)):
     kind = body.get("input_kind") if body.get("input_kind") in ("story", "hint") else "story"
     is_series = body.get("kind") == "series"
     render = config.default_render() | s["render"] | (body.get("render") or {})
+    if is_series and "pace" not in (body.get("render") or {}):
+        render["pace"] = "slow"                       # a series has many episodes: unhurried by default
     models = copy.deepcopy(s["models"])
     for k, v in (body.get("models") or {}).items():
         if k in models and isinstance(v, dict):
@@ -293,6 +311,9 @@ def create(body: dict = Body(...)):
     p = new_project(title=body.get("title", ""), input_kind="premise" if is_series else kind, text=text,
                     notes=body.get("notes", ""), run_mode=body.get("run_mode", ""), render=render, models=models,
                     llm=body.get("llm") or {}, settings=s, kind="series" if is_series else "movie")
+    if body.get("must_include"):
+        req = clean_required(body["must_include"])
+        p.update(lambda d: d.update(must_include=req))
     if body.get("agent"):
         p.update(lambda d: d["agent"].update({k: v for k, v in body["agent"].items() if k in d["agent"]}))
     if body.get("guides"):
@@ -406,6 +427,8 @@ def patch_project(pid: str, body: dict = Body(...)):
                     d[k] = d[k] | body[k]
                 else:
                     d[k] = body[k]
+        if "must_include" in body:
+            d["must_include"] = clean_required(body["must_include"])
         if "title" in body:
             d["title"] = body["title"].strip()
     d = p.update(fn)
@@ -413,6 +436,49 @@ def patch_project(pid: str, body: dict = Body(...)):
         _rename_film(p)
     _emit_state(p)
     return _view(p)
+
+
+def _busy(pid: str) -> bool:
+    cur = worker.current
+    return bool((cur and cur.p.id == pid) or pid in worker.queue_list())
+
+
+@app.post("/api/projects/{pid}/delete")
+def delete_project(pid: str, body: dict = Body(default={})):
+    """Permanently remove a project's folder: its story, plan, pictures, clips and films. Nothing can be recovered.
+    Needs {"confirm": "<the project id>"}. A running or queued project must be cancelled first. A series with
+    episodes is deleted only with {"with_episodes": true}, which removes the episodes too."""
+    import shutil
+    p = _project(pid)
+    if body.get("confirm") != pid:
+        raise HTTPException(400, f"to delete, send confirm = the project id ({pid!r})")
+    d = p.load()
+    ids = [pid]
+    if d.get("kind") == "series":
+        eps = [e["id"] for e in SR.episodes(pid)]
+        if eps and not body.get("with_episodes"):
+            raise HTTPException(409, f"this series has {len(eps)} episodes ({', '.join(eps[:5])}"
+                                     f"{'…' if len(eps) > 5 else ''}); delete them too with with_episodes, or delete them first")
+        ids = eps + [pid]
+    busy = [i for i in ids if _busy(i)]
+    if busy:
+        raise HTTPException(409, f"{', '.join(busy)} is running or queued: cancel it first")
+    root = config.PROJECTS.resolve()
+    freed, gone = 0, []
+    for i in ids:
+        q = Project(i)
+        target = q.dir
+        if target.is_symlink() or target.resolve().parent != root or not q.exists():
+            raise HTTPException(400, f"{i}: not a project folder under {root}")
+        title = (q.load().get("title") or i)
+        freed += sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+        shutil.rmtree(target)
+        gone.append(i)
+        bus.latest_job.pop(i, None)
+        config.DATA.mkdir(parents=True, exist_ok=True)
+        with open(config.DATA / "deleted_projects.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": time.time(), "id": i, "title": title}, ensure_ascii=False) + "\n")
+    return {"ok": True, "deleted": gone, "freed_mb": round(freed / 1e6, 1)}
 
 
 def _rename_film(p: Project) -> None:
@@ -459,13 +525,22 @@ def project_impact(pid: str, body: dict = Body(default={})):
     return agent.impact(d, plan, config.load(), p.dir)
 
 
+def _plan_hash(plan: Plan) -> str:
+    return hashlib.sha1(json.dumps(plan.model_dump(mode="json"), sort_keys=True).encode()).hexdigest()[:12]
+
+
+@app.get("/api/projects/{pid}/chat")
+def chat_history(pid: str):
+    return {"items": _project(pid).chat_load()}
+
+
 @app.post("/api/projects/{pid}/{action}")
 def control(pid: str, action: str, body: dict = Body(default={})):
     p = _project(pid)
     if p.load().get("kind") == "series":
         if action == "replan":
             return _restart(p, {"from": "plan"})
-        if action in ("approve", "unapprove", "chat", "chat_apply"):
+        if action in ("approve", "unapprove", "chat", "chat_apply", "chat_discard", "chat_clear"):
             raise HTTPException(400, f"a series has no {action}: edit its bible, or open an episode")
     if action in ("start", "resume"):
         return _submit(p, until=body.get("until"))
@@ -507,12 +582,47 @@ def control(pid: str, action: str, body: dict = Body(default={})):
         new = agent.apply_ops(plan, [Op.model_validate(o) for o in prop["ops"]])
         prop["impact"] = agent.impact(p.load(), new, config.load(), p.dir)
         p.log(f"director chat: {msg} → {prop['summary']}")
-        return prop
+        item = {"id": uuid.uuid4().hex[:8], "t": time.time(), "text": msg, "summary": prop["summary"],
+                "ops": prop["ops"], "impact": prop["impact"], "plan_hash": _plan_hash(plan), "status": "pending"}
+        p.chat_save(p.chat_load() + [item])
+        bus.emit(p.id, "chat", {})
+        return {**prop, **item}
     if action == "chat_apply":
+        if body.get("restart"):
+            _stop_and_wait(p)
         plan = p.plan()
-        ops = [Op.model_validate(o) for o in body.get("ops", [])]
+        items = p.chat_load()
+        item = next((i for i in items if i["id"] == body.get("id")), None) if body.get("id") else None
+        if item:
+            if item["plan_hash"] != _plan_hash(plan):
+                item["status"] = "outdated"
+                p.chat_save(items)
+                raise HTTPException(409, "the plan changed since this proposal; ask again")
+            ops = [Op.model_validate(o) for o in item["ops"]]
+        else:
+            ops = [Op.model_validate(o) for o in body.get("ops", [])]
         new = agent.apply_ops(plan, ops)
-        return _save_plan(p, new, f"director chat applied {len(ops)} change(s)")
+        out = _save_plan(p, new, f"director chat applied {len(ops)} change(s)")
+        if item:
+            item["status"] = "applied"
+            p.chat_save(items)
+            bus.emit(p.id, "chat", {})
+        if body.get("restart"):
+            p.log("director chat: restarting the work with the change")
+            _submit(p)
+        return out
+    if action == "chat_discard":
+        items = p.chat_load()
+        for i in items:
+            if i["id"] == body.get("id") and i["status"] == "pending":
+                i["status"] = "discarded"
+        p.chat_save(items)
+        return {"ok": True}
+    if action == "chat_clear":
+        f = p.dir / "chat.json"
+        if f.is_file():
+            f.rename(p.dir / f"chat.{int(time.time())}.json.old")
+        return {"ok": True}
     raise HTTPException(404, f"unknown action {action}")
 
 
@@ -567,13 +677,13 @@ def _save_plan(p: Project, plan: Plan, note: str) -> dict:
     probs = plan_problems(plan, d["render"])
     if probs:
         raise HTTPException(400, "; ".join(probs[:8]))
-    reason = rating.refusal(plan, p.story(), d.get("notes", ""))
+    reason = rating.refusal(plan, p.story(), agent.Runner._notes(d))
     if reason:
         p.update(lambda x: x.update(refused=reason))
         p.update(lambda x: x["state"].update(status="refused", message=reason))
         _emit_state(p)
         raise HTTPException(403, reason)
-    if rating.rate(plan, p.story(), d.get("notes", ""))[0] != "adult" and G.any_adult(d, plan):
+    if rating.rate(plan, p.story(), agent.Runner._notes(d))[0] != "adult" and G.any_adult(d, plan):
         raise HTTPException(400, "an adult guide is attached, but not every character is an adult with a stated "
                                  "age; take the guide off or fix the cast")
     old = p.plan()
@@ -593,7 +703,7 @@ def _save_plan(p: Project, plan: Plan, note: str) -> dict:
                 if o.model_dump() != sh.model_dump() and st.get("clip"):
                     st["clip"]["pinned"] = False
         p.update(unpin)
-    value, reasons = rating.rate(plan, p.story(), d.get("notes", ""))
+    value, reasons = rating.rate(plan, p.story(), agent.Runner._notes(d))
     p.update(lambda x: x.update(rating=value, rating_reasons=reasons))
     p.log(note)
     _emit_state(p)
@@ -724,6 +834,117 @@ async def kf_upload(pid: str, sid: str, file: UploadFile = File(...)):
         "file": p.rel(out), "candidates": [p.rel(out)], "sig": "user:" + out.name, "hard": hard, "pinned": True,
         "user": True, "review": None, "t": time.time()}))
     p.log(f"keyframe {sid} replaced with an uploaded image")
+    _emit_state(p)
+    return _view(p)
+
+
+@app.post("/api/projects/{pid}/images/edit")
+async def image_edit(pid: str, target: str = Form(...), kind: str = Form("inpaint"), prompt: str = Form(""),
+                     strength: float = Form(0.85), grow: int = Form(16), feather: int = Form(12),
+                     zoom: float = Form(1.3), view: str = Form(""), elevation: str = Form(""),
+                     distance: str = Form(""), whole: bool = Form(False), character: str = Form(""),
+                     erase: bool = Form(False),
+                     mask: UploadFile | None = File(None)):
+    """Change part of a keyframe or reference picture: paint an area + say what it becomes (inpaint), make it
+    wider or closer (zoom_out / zoom_in), or look at it from another camera angle (camera). The result is a new
+    candidate of the same picture; the old one stays and can be picked again."""
+    p = _project(pid)
+    kind_key, _, ident = target.partition(":")
+    d = p.load()
+    if kind_key == "keyframe":
+        entry = d["shots"].get(ident, {}).get("keyframe")
+    elif kind_key in ("character", "location"):
+        _series_ref_guard(p, target)
+        entry = d["refs"].get(target)
+    else:
+        raise HTTPException(400, "target is keyframe:<shot>, character:<id> or location:<id>")
+    if not entry or not (p.dir / entry["file"]).is_file():
+        raise HTTPException(404, f"{target} has no picture yet")
+    if kind not in ("inpaint", "zoom_out", "zoom_in", "camera"):
+        raise HTTPException(400, "kind is inpaint, zoom_out, zoom_in or camera")
+    if len(prompt) > 1000:
+        raise HTTPException(400, "the instruction is too long (1000 characters at most)")
+    if not 0.2 <= strength <= 1.0 or not 1.1 <= zoom <= 2.0 or not 0 <= grow <= 128 or not 0 <= feather <= 128:
+        raise HTTPException(400, "strength must be 0.2-1.0, zoom 1.1-2.0, grow and feather 0-128")
+    if kind == "inpaint" and not prompt.strip():
+        raise HTTPException(400, "say what the painted area should become")
+    if kind == "camera":
+        if kind_key != "keyframe":
+            raise HTTPException(400, "camera changes are for keyframes")
+        if view not in QMA_VIEWS or elevation not in QMA_ELEVATIONS or distance not in QMA_DISTANCES:
+            raise HTTPException(400, "pick a view, an elevation and a distance from the lists")
+    who = ""
+    if character:
+        plan = p.plan()
+        if kind_key != "keyframe" or plan is None or character not in plan.shot(ident)[1].characters:
+            raise HTTPException(400, "that character is not in this shot")
+        who = character
+    eid = uuid.uuid4().hex[:8]
+    mask_rel = ""
+    if kind == "inpaint":
+        from PIL import Image as PILImage
+        out = p.dir / "edits" / f"{eid}-mask.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if mask is not None and not whole:
+            out.write_bytes(await mask.read())
+            try:
+                with PILImage.open(out) as im:
+                    im.verify()
+            except Exception:      # noqa: BLE001
+                out.unlink(missing_ok=True)
+                raise HTTPException(400, "the mask is not a valid image")
+        elif whole:
+            with PILImage.open(p.dir / entry["file"]) as im:
+                PILImage.new("L", im.size, 255).save(out)
+        else:
+            raise HTTPException(400, "paint the area to change, or choose the whole picture")
+        mask_rel = p.rel(out)
+    item = {"id": eid, "target": target, "kind": kind, "source": entry["file"], "mask": mask_rel,
+            "prompt": prompt.strip(), "strength": strength, "grow": grow, "feather": feather, "zoom": zoom,
+            "camera": {"view": view, "elevation": elevation, "distance": distance} if kind == "camera" else None,
+            "character": who, "erase": bool(erase and kind == "inpaint" and not whole), "whole": bool(whole),
+            "t": time.time()}
+    p.update(lambda x: x.setdefault("edits_pending", []).append(item))
+    p.log(f"image edit queued for {target}: {kind}")
+    _emit_state(p)
+    out = _submit(p, until="keyframes")
+    return {**out, "edit": eid}
+
+
+@app.post("/api/projects/{pid}/refs/{key}/pick")
+def ref_pick(pid: str, key: str, body: dict = Body(...)):
+    """Go back to (or choose) another candidate of a character sheet or location plate, e.g. before an edit."""
+    p = _project(pid)
+    _series_ref_guard(p, key)
+
+    def fn(d):
+        e = d["refs"][key]
+        cands = e.get("candidates") or [e["file"]]
+        e["file"] = cands[int(body.get("index", 0))]
+        e["pinned"] = True
+    p.update(fn)
+    _emit_state(p)
+    return _view(p)
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/pose/upload")
+async def pose_upload(pid: str, sid: str, file: UploadFile = File(...)):
+    """A pose picture for one shot (a photo or mannequin render): Qwen arranges the people as posed in it."""
+    p = _project(pid)
+    p.plan().shot(sid)
+    out = await _save_upload(p, file, "keyframes", f"{sid}-pose")
+    p.update(lambda d: d["shots"].setdefault(sid, {}).update(pose={"file": p.rel(out), "t": time.time()}))
+    p.log(f"pose reference for {sid} uploaded")
+    _emit_state(p)
+    return _view(p)
+
+
+@app.post("/api/projects/{pid}/shots/{sid}/pose/remove")
+def pose_remove(pid: str, sid: str):
+    """Stops using the pose picture (the file stays in the project)."""
+    p = _project(pid)
+    p.update(lambda d: d["shots"].setdefault(sid, {}).pop("pose", None))
+    p.log(f"pose reference for {sid} removed")
     _emit_state(p)
     return _view(p)
 
@@ -905,6 +1126,8 @@ def _map_range(timeline: list[dict], start: float, end: float) -> list[dict]:
         if e > s or (start == end and seg["start"] <= start < seg["end"]):
             a = int(math.floor((s - seg["start"]) * 24 + 0.01))
             b = max(a, min(seg["frames"] - 1, int(math.ceil((max(e, s + 1 / 24) - seg["start"]) * 24 - 0.01)) - 1))
+            tf = int(seg.get("trimmed_first", 0))           # frames cut from the start of the clip at the join
+            a, b = a + tf, min(seg["clip_frames"] - 1, b + tf)
             out.append({"shot": seg["shot"], "scene": seg["scene"], "start_frame": a, "end_frame": b,
                         "clip_frames": seg["clip_frames"]})
     return out
@@ -1098,7 +1321,7 @@ def plan_review_fixes(pid: str, body: dict = Body(default={})):
         return probs
 
     try:
-        adult = rating.rate(plan, p.story(), d.get("notes", ""))[0] == "adult"
+        adult = rating.rate(plan, p.story(), agent.Runner._notes(d))[0] == "adult"
         touched = {plan.shot(sid)[0].id for sid in shots_info}
         ids = G.project_conf(d)["film"] + [g for sc in plan.scenes if sc.id in touched for g in sc.guides]
         fp = plan_fixes(llm, context, plan.style, images, lambda m: p.log(m), check,
@@ -1161,6 +1384,8 @@ def apply_review_fixes(pid: str, body: dict = Body(...)):
         elif f.action == "rekeyframe":
             _, sh = plan.shot(f.shot_id)
             sh.keyframe_prompt = f.prompt
+            if p.load()["render"].get("keyframe_mode", "shot") == "scene":
+                sh.start = "keyframe"            # it gets a painted keyframe of its own now
             changed = True
         else:
             pending.append(dict(f.model_dump(), id=raw.get("id") or f"f{int(time.time() * 1000) % 10 ** 9}"))
@@ -1198,6 +1423,66 @@ def _clean_guides(g: dict) -> dict:
     known = {x["id"] for x in G.list_all()}
     return {"film": [i for i in (g.get("film") or []) if i in known],
             "pool": [i for i in (g.get("pool") or []) if i in known], "pool_all": bool(g.get("pool_all"))}
+
+
+# ----------------------------------------------------------------------------------------- pose library
+@app.get("/api/poses")
+def poses_list():
+    return {"poses": poses.list_all(), "views": QMA_VIEWS, "elevations": QMA_ELEVATIONS, "distances": QMA_DISTANCES}
+
+
+@app.post("/api/poses")
+@app.put("/api/poses/{pid}")
+def poses_save(body: dict = Body(...), pid: str | None = None):
+    if pid:
+        body = dict(body, id=pid)
+    try:
+        return poses.save(body)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/poses/make")
+def poses_make(body: dict = Body(...)):
+    """Draw the pose pictures that are not made yet. They need image models and the GPU, so they run inside a
+    project (its models are used; its film is not touched). Adult poses only from an adult project."""
+    p = _project(body.get("project", ""))
+    redo = bool(body.get("redo"))
+    ids = body.get("ids") or [e["id"] for e in poses.list_all() if redo or not e["has_image"]]
+    if not ids:
+        return {"ok": True, "queued": worker.queue_list(), "ids": []}
+    if _busy(p.id):
+        raise HTTPException(409, f"{p.id} is running or queued: pick another project, or wait")
+    out = _submit(p, once={"poses": ids, "redo": redo, "state": p.load()["state"]})
+    return {**out, "ids": ids}
+
+
+@app.get("/api/poses/{pid}/image")
+def poses_image(pid: str):
+    img = poses.image(pid)
+    if not img:
+        raise HTTPException(404, "this pose picture is not made yet (it is made the first time a shot uses it)")
+    return FileResponse(img, headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/api/poses/{pid}/upload")
+async def poses_upload(pid: str, file: UploadFile = File(...)):
+    """Use your own picture (a photo, a mannequin render) for a pose; the old picture is kept as .old."""
+    if not poses.get(pid):
+        raise HTTPException(404, f"no pose {pid}")
+    suffix = Path(file.filename or "x.png").suffix.lower()
+    if suffix not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise HTTPException(400, "upload a PNG, JPEG or WebP image")
+    import tempfile
+    from PIL import Image as PILImage
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / f"up{suffix}"
+        tmp.write_bytes(await file.read())
+        png = Path(td) / "up.png"
+        with PILImage.open(tmp) as im:
+            im.convert("RGB").save(png)
+        poses.save_image(pid, png)
+    return poses.get(pid)
 
 
 @app.get("/api/guides")

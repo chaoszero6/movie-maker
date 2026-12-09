@@ -45,7 +45,7 @@ def _enc(codec: str, crf: int) -> list[str]:
     return ["-c:v", "libx264", "-crf", str(crf), "-preset", "medium"]
 
 
-def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool) -> Path:
+def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool, trim_first: int = 0) -> Path:
     info = probe(src)
     w, h = size
     vf = (f"scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease,"
@@ -54,7 +54,10 @@ def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool) -> P
     if not info["audio"]:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
     frames = info["frames"] - 1 if trim_last and info["frames"] > 1 else info["frames"]
+    frames = max(1, frames - trim_first) if trim_first and frames > trim_first else frames
     dur = frames / FPS if frames else info["duration"]
+    if trim_first and info["frames"] > trim_first:      # output-side seek: frame accurate, picture and sound together
+        cmd += ["-ss", f"{trim_first / FPS:.4f}"]
     cmd += ["-vf", vf, "-af", "aresample=48000,aformat=channel_layouts=stereo", "-t", f"{dur:.4f}",
             "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k",
             "-ar", "48000", "-ac", "2"]
@@ -136,12 +139,15 @@ def assemble(*, clips: list[tuple[Path, bool, str, str]], render: dict, size: tu
     log(f"assembling {len(clips)} clips at {size[0]}x{size[1]}")
     norm = []
     timeline = []
-    for i, (src, trim, scene, shot) in enumerate(clips):
-        n = normalise(src, work / f"n{i:03d}.mp4", size, trim)
+    for i, clip in enumerate(clips):
+        src, trim, scene, shot = clip[:4]
+        trim_first = int(clip[4]) if len(clip) > 4 else 0
+        n = normalise(src, work / f"n{i:03d}.mp4", size, trim, trim_first)
         norm.append((n, scene))
         frames = probe(n)["frames"]
         timeline.append({"shot": shot, "scene": scene, "frames": frames, "duration": frames / FPS,
-                         "clip_frames": probe(src)["frames"], "trimmed_last": bool(trim)})
+                         "clip_frames": probe(src)["frames"], "trimmed_last": bool(trim),
+                         "trimmed_first": trim_first})
     crossfade = render.get("transition") == "crossfade"
     fade = float(render.get("crossfade_s", 0.5)) if crossfade else 0.0
     t = float(render.get("title_card_s", 2.5)) if render.get("title_card") else 0.0
@@ -213,6 +219,33 @@ def extract_frame(video: Path, index: int, out: Path) -> Path:
     if not out.is_file():
         raise RuntimeError(f"could not read frame {index} of {video.name}")
     return out
+
+
+def extract_tail(clip: Path, n: int, out: Path) -> Path:
+    """The last n frames of a clip, with their sound, as an mp4 (n=1: the last frame as a PNG, `out` gets .png).
+    The next shot of a scene continues from this."""
+    info = probe(clip)
+    if n <= 1:
+        out = out.with_suffix(".png")
+        return extract_frame(clip, info["frames"] - 1, out)
+    start = max(0, info["frames"] - n) / FPS
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(clip), "-ss", f"{start:.4f}", "-frames:v", str(n),
+           "-c:v", "libx264", "-crf", "12", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+    cmd += ["-c:a", "aac", "-b:a", "192k"] if info["audio"] else ["-an"]
+    _run(cmd + [str(out.with_suffix(".mp4"))])
+    return out.with_suffix(".mp4")
+
+
+def tail_hash(clip: Path, n: int) -> str:
+    """A hash of the last n frames (and their sound) as decoded: the same pictures give the same hash however the
+    clip was encoded, so a patch that leaves them alone does not redo the shots that continue from them."""
+    info = probe(clip)
+    start = max(0, info["frames"] - max(1, n)) / FPS
+    cmd = ["ffmpeg", "-v", "error", "-ss", f"{start:.4f}", "-i", str(clip), "-map", "0:v:0"]
+    cmd += ["-map", "0:a:0", "-c:a", "pcm_s16le"] if info["audio"] else []
+    cmd += ["-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "md5", "-"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    return r.stdout.strip().split("=")[-1][:16] or "none"
 
 
 def frame_at(video: Path, seconds: float, out: Path, width: int = 768) -> Path:

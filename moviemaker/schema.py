@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
 FPS = 24
+# camera words of the Qwen Image 2.1 multi-angle LoRA (QMA): "<qma> {view} {elevation} {distance}"
+QMA_VIEWS = ("front view", "front-right quarter view", "right side view", "back-right quarter view", "back view",
+             "back-left quarter view", "left side view", "front-left quarter view")
+QMA_ELEVATIONS = ("low-angle shot", "eye-level shot", "elevated shot", "high-angle shot")
+QMA_DISTANCES = ("close-up", "medium shot", "wide shot")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 
@@ -30,8 +35,12 @@ class Character(BaseModel):
     name: str
     age: Optional[int] = Field(default=None, description="Whole years. Required; null means not stated.")
     description: str = Field(description="Face, hair, build, skin, distinctive features — what a portrait shows.")
+    height_cm: Optional[int] = Field(default=None, description="Height in whole centimetres, so people keep their "
+                                                               "relative heights.")
+    body: str = Field(default="", description="Build, proportions and posture (e.g. slim, narrow shoulders, "
+                                              "slightly stooped).")
     wardrobe: str = ""
-    voice: str = ""
+    voice: str = Field(default="", description="How they sound: timbre, pitch, pace, accent.")
     introduced_in: str = Field(default="", description="Series only: the episode that added this character "
                                                        "(empty for the series bible). Leave empty.")
 
@@ -59,6 +68,29 @@ class ModelOverride(BaseModel):
     loras: Optional[list[dict]] = None
 
 
+class Blocking(BaseModel):
+    """Where one person is at the START of a shot (the keyframe), so seats, sides and held things carry on."""
+    character: str
+    frame: str = Field(default="", description="Where in the frame: left / center / right, foreground / background.")
+    place: str = Field(default="", description="Where in the room: 'left end of the sofa', 'behind the counter'.")
+    posture: str = Field(default="", description="sitting, standing, lying on the back, kneeling ...")
+    facing: str = Field(default="", description="Who or what they face: 'towards Arjun', 'the camera'.")
+    holding_left: str = ""
+    holding_right: str = ""
+    contact: str = Field(default="", description="Body contact with another person, limb by limb ('her head on his "
+                                                  "right shoulder'). Empty when nobody touches.")
+    attire: str = Field(default="", description="What they wear at the START of the shot when it differs from their "
+                        "usual wardrobe or changes in the story ('maroon lehenga, no dupatta', 'unbuttoned sherwani, "
+                        "bare chest', 'nude'). Empty = their usual wardrobe. It carries on from where the previous "
+                        "shot ended; clothes change only through an action in the video_prompt.")
+
+
+class CameraAngle(BaseModel):
+    view: str = "front view"
+    elevation: str = "eye-level shot"
+    distance: str = "medium shot"
+
+
 class ShotOverrides(BaseModel):
     mode: Optional[str] = None                 # i2va | fl2va | ref2va | t2va
     seed: Optional[int] = None
@@ -78,6 +110,18 @@ class Shot(BaseModel):
                                              "expression, setting, light, style.")
     video_prompt: str = Field(description="What happens over the clip: action, camera move, dialogue, sound.")
     continuous_with_next: bool = False
+    blocking: list[Blocking] = Field(default_factory=list, description="Per person: where, posture, what they hold, "
+                                     "touch. Starts from where the previous shot ended.")
+    start: Literal["keyframe", "continue", "cut"] = Field(
+        default="keyframe", description="How the shot begins when keyframes are made once per scene: keyframe = a "
+        "new painted first frame; continue = from the previous clip's last frames; cut = a new camera angle on "
+        "the previous clip's last frame.")
+    camera: Optional[CameraAngle] = Field(default=None, description="For start=cut: the new angle, relative to the "
+                                          "previous shot's camera.")
+    ref_characters: list[str] = Field(default_factory=list, description="Characters whose sheet is given to the "
+                                      "video model: anyone entering the frame or whose face was hidden.")
+    pose_id: str = Field(default="", description="A pose from the pose library when the shot shows one of its "
+                         "arrangements of two people; its picture fixes who is where.")
     overrides: ShotOverrides = Field(default_factory=ShotOverrides)
 
     @field_validator("id")
@@ -143,6 +187,10 @@ class Plan(BaseModel):
             out += [(f"scene {sc.id}", f"{sc.title}. {sc.summary}")]
             for sh in sc.shots:
                 out += [(f"shot {sh.id} keyframe", sh.keyframe_prompt), (f"shot {sh.id} video", sh.video_prompt)]
+                for b in sh.blocking:        # who is where, holding what, wearing what: all of it is checked too
+                    text = ". ".join(x for x in (b.posture, b.place, b.contact, b.attire) if x)
+                    if text:
+                        out.append((f"shot {sh.id} blocking {b.character}", text))
         return out
 
 
@@ -216,8 +264,86 @@ def plan_problems(plan: Plan, render: dict | None = None) -> list[str]:
             if sh.continuous_with_next and i == len(sc.shots) - 1:
                 out.append(f"shot {sh.id}: continuous_with_next is only allowed when the next shot is in the "
                            f"same scene")
-            if not sh.keyframe_prompt.strip() or not sh.video_prompt.strip():
+            scene_kf = render.get("keyframe_mode", "shot") == "scene" and i > 0 and sh.start != "keyframe"
+            if (not sh.keyframe_prompt.strip() and not scene_kf) or not sh.video_prompt.strip():
                 out.append(f"shot {sh.id}: keyframe_prompt and video_prompt must not be empty")
+            for b in sh.blocking:
+                if b.character not in sh.characters:
+                    out.append(f"shot {sh.id}: blocking names {b.character!r}, who is not in the shot")
+            for cid in sh.ref_characters:
+                if cid not in sh.characters:
+                    out.append(f"shot {sh.id}: ref_characters names {cid!r}, who is not in the shot")
+            if sh.camera:
+                for v, allowed, what in ((sh.camera.view, QMA_VIEWS, "view"), (sh.camera.elevation, QMA_ELEVATIONS, "elevation"),
+                                         (sh.camera.distance, QMA_DISTANCES, "distance")):
+                    if v not in allowed:
+                        out.append(f"shot {sh.id}: camera {what} {v!r} must be one of {', '.join(allowed)}")
+            if render.get("keyframe_mode", "shot") == "scene" and i == 0 and sh.start != "keyframe":
+                out.append(f"shot {sh.id}: the first shot of a scene must have start 'keyframe'")
             if sh.overrides.mode and sh.overrides.mode not in ("i2va", "fl2va", "ref2va", "t2va"):
                 out.append(f"shot {sh.id}: unknown mode {sh.overrides.mode!r}")
+    return out
+
+
+_CLOTHES = re.compile(r"\b(remov\w*|undress\w*|unbutton\w*|unfasten\w*|unhook\w*|untie\w*|unwrap\w*|unzip\w*|"
+                      r"off|dress\w*|puts?\s+on|putting\s+on|pulls?\s+on|button\w*|fasten\w*|tie[sd]?|wrap\w*|"
+                      r"drap\w*|bare[sd]?|exposes?|shed\w*|discard\w*|naked|nude|clothes|garment\w*|"
+                      r"slides?\s+down|pushe?s?\s+down|peel\w*|strip\w*)\b", re.I)
+_MOVES = re.compile(r"\b(walk|walks|move|moves|swap|swaps|cross|crosses|stand up|stands up|sit down|sits down|"
+                    r"turn|turns|rise|rises|get up|gets up|step|steps)\b", re.I)
+
+
+def _side(frame: str) -> str:
+    f = frame.lower()
+    return "left" if "left" in f else "right" if "right" in f else ""
+
+
+def continuity_problems(plan: Plan, before: Shot | None = None) -> list[str]:
+    """Warnings (not errors): a thing in someone's hand that vanishes between two shots of a scene, or two people
+    who swap sides of the frame with no movement written. `before` is the shot ahead of the first scene's first."""
+    out: list[str] = []
+    for sc in plan.scenes:
+        prev = before if sc is plan.scenes[0] else None
+        for sh in sc.shots:
+            if prev is not None:
+                out += _pair_problems(plan, prev, sh)
+            prev = sh
+    return out
+
+
+def _pair_problems(plan: Plan, a: Shot, b: Shot) -> list[str]:
+    out = []
+    text = f"{a.video_prompt} {b.video_prompt}".lower()
+    bmap = {x.character: x for x in b.blocking}
+    for x in a.blocking:
+        y = bmap.get(x.character)
+        if y is None:
+            continue
+        name = (plan.character(x.character).name if plan.character(x.character) else x.character)
+        for hand in ("holding_left", "holding_right"):
+            item = getattr(x, hand).strip()
+            if item.lower().startswith(("nothing", "none", "empty", "no ", "-", "n/a")) or len(item.split()) > 6:
+                continue                   # not a held thing ('nothing', or a description of touch)
+            if item and item.lower() not in (y.holding_left.lower(), y.holding_right.lower()):
+                noun = item.lower().split()[-1]
+                if noun not in text:
+                    out.append(f"{b.id}: {name}'s {item} (held in {a.id}) is gone with no action that explains it")
+    if not _CLOTHES.search(a.video_prompt):
+        for x in a.blocking:
+            y = bmap.get(x.character)
+            if y and x.attire.strip() and y.attire.strip() and x.attire.strip().lower() != y.attire.strip().lower():
+                name = (plan.character(x.character).name if plan.character(x.character) else x.character)
+                out.append(f"{b.id}: {name}'s clothes change ({x.attire.strip()!r} → {y.attire.strip()!r}) but "
+                           f"{a.id} shows no one dressing or undressing")
+    if not _MOVES.search(a.video_prompt):
+        for i, x in enumerate(a.blocking):
+            for x2 in a.blocking[i + 1:]:
+                y, y2 = bmap.get(x.character), bmap.get(x2.character)
+                if not (y and y2):
+                    continue
+                if _side(x.frame) and _side(x2.frame) and _side(y.frame) and _side(y2.frame) and \
+                        _side(x.frame) != _side(x2.frame) and _side(x.frame) == _side(y2.frame) and \
+                        _side(x2.frame) == _side(y.frame):
+                    out.append(f"{b.id}: {x.character} and {x2.character} swap sides of the frame, but {a.id} "
+                               f"shows no movement")
     return out

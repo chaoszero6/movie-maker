@@ -19,11 +19,15 @@ class Review(BaseModel):
 
 
 def review_keyframe(llm: Client, *, image: Path, refs: list[tuple[str, Path]], prompt: str, style: str,
-                    log: Callable[[str], None]) -> Review:
+                    log: Callable[[str], None], blocking: str = "", contact: bool = False) -> Review:
     imgs = [Image.from_file(p, 768) for _, p in refs] + [Image.from_file(image, 1024)]
     listing = "\n".join(f"Image {i}: reference for {lbl}" for i, (lbl, _) in enumerate(refs, 1))
     user = (f"{listing}\nImage {len(refs) + 1}: THE KEYFRAME TO REVIEW\n\nFilm style: {style}\n\n"
             f"Keyframe prompt:\n{prompt}")
+    if blocking:
+        user += f"\n\nBlocking (who is where, what each holds):\n{blocking}"
+    if contact:
+        user += "\n\nPeople touch in this shot: apply the anatomy check for touching people."
     return llm.json(Review, config.prompt_text("reviewer"), user, images=imgs, on_wait=log)
 
 
@@ -59,8 +63,14 @@ class DirectorOut(BaseModel):
 
 
 def director(llm: Client, plan_json: dict, instruction: str, log: Callable[[str], None],
-             check: Callable[[DirectorOut], list[str]], extra: str = "") -> DirectorOut:
-    user = f"Plan:\n{json.dumps(plan_json, ensure_ascii=False)}\n\nInstruction:\n{instruction}"
+             check: Callable[[DirectorOut], list[str]], extra: str = "", history: list[dict] | None = None
+             ) -> DirectorOut:
+    earlier = ""
+    if history:
+        rows = "\n".join(f'- "{h.get("text", "")}" → {h.get("summary", "")} [{h.get("status", "")}]'
+                         for h in history)
+        earlier = f"Earlier instructions in this chat (oldest first):\n{rows}\n\n"
+    user = f"Plan:\n{json.dumps(plan_json, ensure_ascii=False)}\n\n{earlier}Instruction:\n{instruction}"
     return llm.json(DirectorOut, config.prompt_text("director") + extra, user, extra_check=check, on_wait=log)
 
 

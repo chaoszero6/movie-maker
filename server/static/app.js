@@ -90,6 +90,23 @@ const RESTART_STAGES = [
   ["refs", "Character & location images", "Keep the plan; draw the character sheets and location plates again, then the keyframes and clips."],
   ["keyframes", "Keyframes", "Keep the plan and the character/location images; draw every keyframe again, then the clips."],
   ["clips", "Clips", "Keep everything up to the keyframes; render every clip again."]];
+// Permanently deletes a project's folder (story, plan, pictures, clips, films). The user types the id to confirm.
+function deleteProjectCard(pid, title, episodes) {
+  const n = episodes || 0;
+  return h("div", { class: "card", style: { borderColor: "var(--err)" } }, h("h2", { style: { color: "var(--err)" } }, "Delete this project"),
+    h("p", { class: "muted" }, "Removes the project's whole folder from the disk: the story, plan, every picture, clip and film", n ? `, and its ${n} episode${n > 1 ? "s" : ""}` : "", ". This cannot be undone. A running project must be cancelled first."),
+    h("button", { class: "danger", onclick: () => {
+      const box = h("input", { type: "text", placeholder: pid, autocomplete: "off" });
+      modal(`Delete ${title || pid}?`, h("div", { class: "col" }, h("p", {}, "Everything in this project is deleted for good. Type the project id to confirm:"), h("code", {}, pid), box),
+        [["Delete forever", async () => {
+          if (box.value.trim() !== pid) { toast("The id does not match", "err"); return false; }
+          const r = await act(() => API.post(`/api/projects/${pid}/delete`, { confirm: pid, with_episodes: n > 0 }));
+          toast(`Deleted ${r.deleted.length} project${r.deleted.length > 1 ? "s" : ""}, freed ${r.freed_mb} MB`, "ok");
+          location.hash = "#/";
+        }, "danger"]]);
+    } }, "Delete project…"));
+}
+
 function restartDialog(pid, P, done) {
   const hasPlan = !!P.plan;
   let stage = hasPlan ? "keyframes" : "story";
@@ -143,6 +160,8 @@ function modelSel(list, value, onchange) {
   const s = sel(opts.map((o) => [o, o + (list && !list.includes(o) ? "  (missing!)" : "")]), value, onchange);
   return s;
 }
+const QMA = { views: ["front view", "front-right quarter view", "right side view", "back-right quarter view", "back view", "back-left quarter view", "left side view", "front-left quarter view"],
+  elevations: ["low-angle shot", "eye-level shot", "elevated shot", "high-angle shot"], distances: ["close-up", "medium shot", "wide shot"] };
 function num(value, onchange, attrs = {}) { const i = h("input", { type: "number", value: value ?? "", ...attrs }); i.addEventListener("change", () => onchange(i.value === "" ? null : Number(i.value))); return i; }
 function txt(value, onchange, attrs = {}) { const i = h("input", { type: "text", value: value ?? "", ...attrs }); i.addEventListener("change", () => onchange(i.value)); return i; }
 function area(value, onchange, attrs = {}) { const i = h("textarea", attrs); i.value = value ?? ""; i.addEventListener("change", () => onchange(i.value)); return i; }
@@ -326,9 +345,25 @@ function renderOptionsForm(r, onChange, opts = {}) {
           field("Target film length (s)", num(r.target_length_s, (v) => set("target_length_s", v), { min: 5 })),
           field("Usual shot length (s)", num(r.shot_length_s, (v) => set("shot_length_s", v), { min: 1, step: 0.5 }), "snapped to 5+17n frames"),
           field("Longest shot (s)", num(r.max_shot_length_s, (v) => set("max_shot_length_s", v), { min: 2, step: 0.5 })),
+          field("Pace", segmented([["slow", "Slow"], ["normal", "Normal"], ["fast", "Fast"]], r.pace || "normal", (v) => set("pace", v)), "Shapes dialogue and action per shot. Applies to the next story/plan: replan to use it on an existing film."),
           field("Clip mode", sel([["auto", "Hybrid: i2va, fl2va when continuous"], ["i2va", "i2va for every shot"], ["fl2va", "fl2va for every shot"], ["ref2va", "ref2va (refs, no keyframe)"], ["t2va", "t2va (prompt only)"]], r.clip_mode, (v) => set("clip_mode", v))),
           field("Seeds", sel([["fixed", "Fixed (a redo matches)"], ["random", "Random"]], r.seed_mode, (v) => set("seed_mode", v))),
           field("Base seed", num(r.base_seed, (v) => set("base_seed", v))))),
+      h("div", { class: "card" }, h("h3", {}, "Scene chaining"),
+        h("div", { class: "muted small", style: { marginBottom: "6px" } }, "One Qwen keyframe per scene. Later shots continue from the previous clip's last frames (and sound), or cut to a new camera angle made by the Qwen multi-angle LoRA."),
+        h("div", { class: "grid g4" },
+          field("Keyframes", sel([["scene", "One per scene, chain the rest"], ["shot", "One per shot"]], r.keyframe_mode || "shot", (v) => set("keyframe_mode", v))),
+          field("Overlap (frames)", num(r.chain_overlap_frames ?? 22, (v) => set("chain_overlap_frames", v), { min: 1, max: 56 }), "22 = last frames with sound; 1 = a still"),
+          field("Character sheets", sel([["entering", "Only people new to the shot"], ["all", "Everyone in the shot"]], r.chain_refs || "entering", (v) => set("chain_refs", v))),
+          field("New-angle steps / CFG", h("div", { class: "row" }, num(r.reangle_steps ?? 30, (v) => set("reangle_steps", v), { min: 4, max: 60 }), num(r.reangle_cfg ?? 3, (v) => set("reangle_cfg", v), { min: 1, max: 10, step: 0.5 })), "draft + turbo uses the turbo settings"))),
+      h("div", { class: "card" }, h("h3", {}, "Anatomy (shots where people touch)"),
+        h("div", { class: "muted small", style: { marginBottom: "6px" } }, "A shot with a `contact` in its blocking gets real CFG, more steps, no turbo LoRA, several candidates and a stronger negative prompt."),
+        h("div", { class: "grid g4" },
+          field("Contact boost", chk("use these settings", r.contact_boost !== false, (v) => set("contact_boost", v))),
+          field("CFG", num(r.contact_cfg ?? 3, (v) => set("contact_cfg", v), { min: 1, max: 10, step: 0.5 }), "above 1 so the negative prompt works"),
+          field("Steps", num(r.contact_steps ?? 20, (v) => set("contact_steps", v), { min: 4, max: 60 })),
+          field("Candidates", num(r.contact_candidates ?? 3, (v) => set("contact_candidates", v), { min: 1, max: 4 }))),
+        field("Extra negative prompt", area(r.contact_negative ?? "", (v) => set("contact_negative", v), { rows: 2 }))),
       h("div", { class: "card" }, h("h3", {}, "Keyframes (Qwen Image 2.1)"),
         h("div", { class: "grid g4" },
           field("Keyframe size", sel([["auto", "Auto (~1 MP, film aspect)"], ["pass1", "Same as pass 1"], ["final", "Same as final"], ["custom", "Custom"]], r.keyframe_size, (v) => set("keyframe_size", v, true))),
@@ -431,8 +466,8 @@ function modelsEditor(models, comfy, onChange, opts = {}) {
 route(/^#\/new(?:\/(series))?$/, async (main, kindArg) => {
   const isSeries = kindArg === "series";
   const [d, comfy, library] = await Promise.all([loadDefaults(true), loadComfy(), guidesLibrary(true)]);
-  const form = { kind: isSeries ? "series" : "movie", input_kind: "hint", text: "", title: "", notes: "", run_mode: d.run_mode, llm: { planner: d.llm.planner, reviewer: d.llm.reviewer },
-    render: clone(d.render), models: clone(d.models), guides: { film: [], pool: [], pool_all: false }, start: true };
+  const form = { kind: isSeries ? "series" : "movie", input_kind: "hint", text: "", title: "", notes: "", must_include: [], run_mode: d.run_mode, llm: { planner: d.llm.planner, reviewer: d.llm.reviewer },
+    render: Object.assign(clone(d.render), isSeries ? { pace: "slow" } : {}), models: clone(d.models), guides: { film: [], pool: [], pool_all: false }, start: true };
   const profiles = Object.keys(d.llm.profiles);
   const kindSwitch = segmented([["movie", "Movie"], ["series", "Series"]], form.kind, (v) => (location.hash = v === "series" ? "#/new/series" : "#/new"));
   const text = area("", (v) => (form.text = v), { rows: 10, placeholder: isSeries ? "The premise: what the show is about, its main people and places, its tone. The agent writes the series bible (style, cast, places) and paints them once; every episode reuses them." : "A few words — the agent writes the story…" });
@@ -453,6 +488,7 @@ route(/^#\/new(?:\/(series))?$/, async (main, kindArg) => {
       text,
       h("div", { class: "grid g2", style: { marginTop: "10px" } },
         field("Title (optional)", txt("", (v) => (form.title = v), { placeholder: "the agent chooses one if empty" }), isSeries ? "episodes are saved as <Series> – E01 – <Episode>.mp4" : "the film is saved as <Title>.mp4"),
+        isSeries ? null : field("Must include (optional)", area("", (v) => (form.must_include = v.split("\n").map((x) => x.trim()).filter(Boolean)), { rows: 3, placeholder: "one per line, in order, e.g.\na long slow kiss, about 10 s\nshe sits astride him, facing him, about 8 s" }), "each line becomes its own scene or beat in the story and the plan; the plan is checked for every one"),
         field(isSeries ? "Series directing notes (optional)" : "Directing notes (optional)", area("", (v) => (form.notes = v), { rows: 2, placeholder: "e.g. only close-ups and 3/4 shots, warm evening light, Tamil dialogue" }), isSeries ? "copied into every episode" : null))),
     isSeries ? h("div", { class: "notice", style: { margin: "0 0 12px" } }, "The settings below are the defaults every new episode copies. The orientation is fixed for the whole series.") : null,
     h("div", { class: "card" }, h("h2", {}, "2 · How the agent runs"), isSeries ? null : modeBox,
@@ -562,6 +598,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       return h("div", { class: "col" }, h("div", { class: "notice" }, P.story ? "This is the story the plan is made from. After editing it, press “Re-plan” to write a new plan (the old one is kept as a file)." : "The agent hasn't written the story yet; this is your input."),
         t, h("div", { class: "row" }, h("button", { class: "primary", onclick: () => act(() => API.put(`/api/projects/${pid}/story`, { story: t.value }), "Story saved") }, "Save story"),
           h("button", { onclick: async () => { if (await confirmBox("Re-plan", "Write a new plan from the story? Keyframes and clips of shots that change will be made again.", "Re-plan")) act(() => API.post(`/api/projects/${pid}/replan`), "Re-planning"); } }, "Re-plan from the story")),
+        h("h3", { style: { marginTop: "14px" } }, "Must include"), (() => { const m = area((P.must_include || []).join("\n"), null, { rows: 3, placeholder: "one per line, in order" }); return h("div", { class: "col" }, h("div", { class: "muted small" }, "Each line must appear as its own scene or beat, in this order, with the screen time it names. Applies the next time the story or plan is written (Re-plan)."), m, h("button", { onclick: () => act(() => API.patch(`/api/projects/${pid}`, { must_include: m.value.split("\n").map((x) => x.trim()).filter(Boolean) }), "Saved") }, "Save")); })(),
         h("h3", { style: { marginTop: "14px" } }, "Directing notes"), (() => { const n = area(P.notes, null, { rows: 3 }); return h("div", { class: "col" }, n, h("button", { onclick: () => act(() => API.patch(`/api/projects/${pid}`, { notes: n.value }), "Notes saved") }, "Save notes")); })());
     },
     plan() { return planEditor(); },
@@ -586,6 +623,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     const plan = clone(P.plan);
     let dirty = false, library = window._guides || null;
     if (!library) guidesLibrary(true).then((l) => { library = l; drawScenes(); });
+    if (!window._poseList) API.get("/api/poses").then((r) => { window._poseList = r.poses; drawScenes(); }).catch(() => {});
     const saveBar = h("div", { class: "summary-box hidden" }, h("b", {}, "Unsaved changes"), h("div", { class: "grow" }),
       h("button", { onclick: () => render() }, "Discard"), h("button", { class: "primary", onclick: save }, "Save plan"));
     const mark = () => { dirty = true; saveBar.classList.remove("hidden"); };
@@ -598,10 +636,11 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     const chars = plan.characters, locs = plan.locations;
     const lockAttr = (kind, id) => (seriesKeys.has(`${kind}:${id}`) ? { disabled: true, title: "from the series: edit it on the series page" } : {});
     const seriesTag = (kind, id) => (seriesKeys.has(`${kind}:${id}`) ? h("span", { class: "badge acc", style: { marginLeft: "4px" } }, "series") : null);
-    const charTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Age", "Look (face, hair, build)", "Wardrobe", "Voice"].map((t) => h("th", {}, t))),
+    const charTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Age · height", "Look (face, hair, marks)", "Body", "Wardrobe", "Voice"].map((t) => h("th", {}, t))),
       chars.map((c) => { const la = lockAttr("character", c.id); return h("tr", {}, h("td", { style: { width: "150px" } }, txt(c.name, (v) => { c.name = v; mark(); }, la), h("div", { class: "faint small mono" }, c.id, seriesTag("character", c.id))),
-        h("td", { style: { width: "80px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0, ...la })),
-        h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3, ...la })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3, ...la })),
+        h("td", { style: { width: "90px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0, ...la }), num(c.height_cm, (v) => { c.height_cm = v; mark(); }, { min: 50, max: 250, placeholder: "cm", ...la })),
+        h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3, ...la })),
+        h("td", {}, area(c.body || "", (v) => { c.body = v; mark(); }, { rows: 3, placeholder: "build, proportions, posture", ...la })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3, ...la })),
         h("td", { style: { width: "180px" } }, area(c.voice, (v) => { c.voice = v; mark(); }, { rows: 3, ...la }))); }));
     const locTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Description"].map((t) => h("th", {}, t))),
       locs.map((l) => { const la = lockAttr("location", l.id); return h("tr", {}, h("td", { style: { width: "200px" } }, txt(l.name, (v) => { l.name = v; mark(); }, la), h("div", { class: "faint small mono" }, l.id, seriesTag("location", l.id))), h("td", {}, area(l.description, (v) => { l.description = v; mark(); }, { rows: 2, ...la }))); }));
@@ -621,8 +660,15 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
         h("td", { style: { width: "160px" } }, field("Seconds", num(sh.duration_s, (v) => { sh.duration_s = v; mark(); drawScenes(); }, { step: 0.5, min: 1 }), `${frames} frames`),
           field("Characters", chipBox),
           field("Location", sel([["", "scene's"], ...locs.map((l) => [l.id, l.name])], sh.location_id || "", (v) => { sh.location_id = v || null; mark(); })),
-          chk("continues into next", sh.continuous_with_next, (v) => { sh.continuous_with_next = v; mark(); })),
-        h("td", {}, field("Keyframe prompt (first frame)", area(sh.keyframe_prompt, (v) => { sh.keyframe_prompt = v; mark(); }, { rows: 5 }))),
+          (window._poseList || []).length ? field("Pose", sel([["", "— none —"], ...window._poseList.filter((e) => e.rating !== "adult" || P.rating === "adult").map((e) => [e.id, `${e.title}${e.rating === "adult" ? " (adult)" : ""}`])], sh.pose_id || "", (v) => { sh.pose_id = v; mark(); }), "its picture fixes who is where in the keyframe (people touching)") : null,
+          P.render.keyframe_mode === "scene" && i > 0 ? field("Starts as", sel([["keyframe", "new keyframe"], ["continue", "continues previous clip"], ["cut", "cut to new angle"]], sh.start || "keyframe", (v) => { sh.start = v; if (v === "cut" && !sh.camera) sh.camera = { view: "front view", elevation: "eye-level shot", distance: "medium shot" }; mark(); drawScenes(); })) : null,
+          P.render.keyframe_mode === "scene" && i > 0 && sh.start === "cut" && sh.camera ? h("div", { class: "col" },
+            sel(QMA.views, sh.camera.view, (v) => { sh.camera.view = v; mark(); }), sel(QMA.elevations, sh.camera.elevation, (v) => { sh.camera.elevation = v; mark(); }), sel(QMA.distances, sh.camera.distance, (v) => { sh.camera.distance = v; mark(); })) : null,
+          P.render.keyframe_mode === "scene" ? null : chk("continues into next", sh.continuous_with_next, (v) => { sh.continuous_with_next = v; mark(); })),
+        h("td", {}, field("Keyframe prompt (first frame)", area(sh.keyframe_prompt, (v) => { sh.keyframe_prompt = v; mark(); }, { rows: 5 })),
+          h("details", {}, h("summary", { class: "small muted" }, `Blocking (${(sh.blocking || []).length})`),
+            h("div", { class: "muted small" }, "Per person: character, frame, place, posture, facing, holding_left, holding_right, contact (JSON)"),
+            area(JSON.stringify(sh.blocking || [], null, 1), (v) => { try { sh.blocking = JSON.parse(v || "[]"); mark(); } catch (e) { toast("Blocking is not valid JSON", "err"); } }, { rows: 6, class: "mono" }))),
         h("td", {}, field("Video prompt (action, camera, dialogue, sound)", area(sh.video_prompt, (v) => { sh.video_prompt = v; mark(); }, { rows: 5 }))),
         h("td", { style: { width: "170px" } },
           field("Mode", sel([["", "project's"], "i2va", "fl2va", "ref2va", "t2va"], sh.overrides.mode || "", (v) => { sh.overrides.mode = v || null; mark(); })),
@@ -646,6 +692,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     drawScenes();
     return h("div", {},
       h("div", { class: "card" }, h("div", { class: "grid g3" }, field("Title", txt(plan.title, (v) => { plan.title = v; mark(); })), field("Logline", txt(plan.logline, (v) => { plan.logline = v; mark(); })), field("Visual style (every image and clip)", area(plan.style, (v) => { plan.style = v; mark(); }, { rows: 2 })))),
+      (P.continuity_warnings || []).length ? h("div", { class: "notice warn" }, h("b", {}, "Continuity: "), (P.continuity_warnings || []).join(" · ")) : null,
       h("div", { class: "card" }, h("h3", {}, "Characters"), h("div", { class: "muted small", style: { marginBottom: "6px" } }, "Ages set the film's rating: all-ages unless every character is 18 or over.", SI ? h("span", {}, " Characters and places marked “series” are edited on the ", h("a", { href: `#/p/${SI.id}/cast` }, "series page"), ".") : null), charTable),
       h("div", { class: "card" }, h("h3", {}, "Locations"), locTable),
       scenesBox, saveBar);
@@ -666,8 +713,27 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
   }
 
   // ---- images (refs + keyframes)
+  const editing = (target) => (P.edits_pending || []).some((e) => e.target === target);
+  function editBtn(target, e, title, kind, characters) {
+    if (!e) return null;
+    return h("button", { class: "sm", title: "paint an area and say what it should become, change the camera angle, zoom", onclick: () => openImageEditor({ pid, target, src: fileUrl(e.file), title, kind, characters, onDone: reload }) }, "✎ Edit");
+  }
+  function candStrip(e, pick) {
+    return e?.candidates?.length > 1 ? h("div", { class: "cands" }, e.candidates.map((c, i) => h("img", { src: fileUrl(c), class: c === e.file ? "on" : "", title: `${(e.edits || []).some((x) => c.includes("-edit-" + x.id)) ? "edited" : "candidate"} ${i + 1}`, onclick: () => act(() => pick(i), "Picked").then((r) => { P = r; render(); }) }))) : null;
+  }
+  const poseUrl = (e) => `/api/poses/${e.id}/image?t=${e.sig || 0}${API.token ? "&token=" + encodeURIComponent(API.token) : ""}`;
+  function poseOf(sh) {      // what this keyframe is arranged by: the user's upload, else the library pose
+    const up = P.shots[sh.id]?.pose;
+    if (up) return { title: "your pose picture", src: fileUrl(up.file), note: "uploaded for this shot" };
+    if (!sh.pose_id) return null;
+    const e = (window._poseList || []).find((x) => x.id === sh.pose_id);
+    if (!e) return { title: sh.pose_id, src: "", note: "loading…" };
+    const barred = e.rating === "adult" && P.rating !== "adult";
+    return { title: e.title, src: e.has_image && !barred ? poseUrl(e) : "", note: barred ? "adult pose: not used, this film is not adult" : (e.has_image ? "from the pose library" : "picture not made yet (drawn when the keyframe is made)"), adult: e.rating === "adult" };
+  }
   function imagesTab() {
     if (!P.plan) return h("div", { class: "empty" }, "Images appear after planning.");
+    if (Date.now() - (window._poseAt || 0) > 5000) { window._poseAt = Date.now(); API.get("/api/poses").then((r) => { const had = !!window._poseList; window._poseList = r.poses; if (!had) render(); }).catch(() => {}); }
     const wrap = h("div", {});
     const refsGrid = h("div", { class: "media-grid" });
     const items = [...P.plan.characters.map((c) => ["character", c.id, c.name, `${c.age ?? "?"} y · ${c.description}`]), ...P.plan.locations.map((l) => ["location", l.id, l.name, l.description])];
@@ -676,26 +742,36 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       const stale = P.impact?.refs?.includes(key);
       refsGrid.append(h("div", { class: "media" },
         h("div", { class: `pic ${kind === "character" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
-          h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.series ? h("span", { class: "badge acc" }, "series") : e?.user ? h("span", { class: "badge info" }, "uploaded") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
-        h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc)),
+          h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.series ? h("span", { class: "badge acc" }, "series") : e?.user ? h("span", { class: "badge info" }, "uploaded") : null, e?.edits?.length ? h("span", { class: "badge acc" }, "edited") : null, editing(key) ? h("span", { class: "badge warn" }, "editing…") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
+        h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc), candStrip(e, (i) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/pick`, { index: i }))),
         h("div", { class: "actions" }, e?.series ? h("a", { href: `#/p/${SI?.id}/cast` }, h("button", { class: "sm" }, "Change on the series page")) : [
+          editBtn(key, e, name, kind),
           h("button", { class: "sm", onclick: () => regenDialog(`Regenerate ${name}`, kind, (models) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/regenerate`, { models })) }, "↻ Regenerate"),
           uploadBtn(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/upload`, "↑ Use my image")])));
     }
     const kfGrid = h("div", { class: "media-grid" });
     for (const sc of P.plan.scenes) for (const sh of sc.shots) {
       const st = P.shots[sh.id] || {}; const kf = st.keyframe; const rv = kf?.review;
+      const sceneMode = P.render.keyframe_mode === "scene", start = sc.shots[0].id === sh.id ? "keyframe" : (sh.start || "keyframe");
+      if (sceneMode && (start === "continue" || (start === "cut" && !kf))) continue;     // those start from the previous clip
       const stale = P.impact?.keyframes?.includes(sh.id);
-      const cands = kf?.candidates?.length > 1 ? h("div", { class: "cands" }, kf.candidates.map((c, i) => h("img", { src: fileUrl(c), class: c === kf.file ? "on" : "", title: `candidate ${i + 1}`, onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/pick`, { index: i }), "Picked").then((r) => { P = r; render(); }) }))) : null;
+      const cands = candStrip(kf, (i) => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/pick`, { index: i }));
       kfGrid.append(h("div", { class: "media" },
         h("div", { class: `pic ${isPortrait() ? "portrait" : ""}`, onclick: () => kf && lightbox(fileUrl(kf.file)) }, kf ? h("img", { src: fileUrl(kf.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
-          h("div", { class: "over" }, h("span", { class: "badge" }, sh.id), kf?.pinned ? h("span", { class: "badge ok" }, "approved") : null, kf?.user ? h("span", { class: "badge info" }, "uploaded") : null,
+          h("div", { class: "over" }, h("span", { class: "badge" }, sh.id), kf?.pinned ? h("span", { class: "badge ok" }, "approved") : null, kf?.user ? h("span", { class: "badge info" }, "uploaded") : null, kf?.edits?.length ? h("span", { class: "badge acc" }, "edited") : null, editing(`keyframe:${sh.id}`) ? h("span", { class: "badge warn" }, "editing…") : null, kf?.derived ? h("span", { class: "badge acc", title: "the previous clip's last frame from a new camera angle" }, "from previous clip") : null,
             rv ? h("span", { class: `badge ${rv.passed ? "ok" : "warn"}`, title: (rv.problems || []).join("\n") }, `review ${rv.score}/10`) : null, stale ? h("span", { class: "badge warn" }, kf ? "will be redone" : "to do") : null)),
-        h("div", { class: "info" }, cands, h("div", { class: "clamp" }, sh.keyframe_prompt), rv && !rv.passed && rv.problems?.length ? h("div", { class: "small", style: { color: "var(--warn)" } }, rv.problems.join("; ")) : null),
+        h("div", { class: "info" }, cands, (() => { const po = poseOf(sh); return po ? h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+          po.src ? h("img", { src: po.src, title: "pose reference: click to enlarge", style: { height: "44px", borderRadius: "4px", cursor: "zoom-in", background: "#fff" }, onclick: () => lightbox(po.src) }) : h("span", { class: "faint", style: { fontSize: "11px", border: "1px dashed var(--line2)", borderRadius: "4px", padding: "6px" } }, "no picture"),
+          h("div", { class: "small" }, h("b", {}, "Pose: "), po.title, h("div", { class: "muted" }, po.note))) : null; })(),
+        h("div", { class: "clamp" }, sh.keyframe_prompt), rv && !rv.passed && rv.problems?.length ? h("div", { class: "small", style: { color: "var(--warn)" } }, rv.problems.join("; ")) : null),
         h("div", { class: "actions" },
           kf ? h("button", { class: "sm", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/keyframe/approve`, { pinned: !kf.pinned })).then(reload) }, kf.pinned ? "Unapprove" : "✓ Approve") : null,
-          h("button", { class: "sm", onclick: () => kfRegen(sh) }, "↻ Regenerate…"),
-          uploadBtn(`/api/projects/${pid}/shots/${sh.id}/keyframe/upload`, "↑ Upload"))));
+          editBtn(`keyframe:${sh.id}`, kf, sh.id, "keyframe", sh.characters.map((c) => ({ id: c, name: P.plan.characters.find((x) => x.id === c)?.name || c }))),
+          kf?.derived ? null : h("button", { class: "sm", onclick: () => kfRegen(sh) }, "↻ Regenerate…"),
+          uploadBtn(`/api/projects/${pid}/shots/${sh.id}/keyframe/upload`, "↑ Upload"),
+          P.shots[sh.id]?.pose ? h("span", { class: "row" }, h("img", { src: fileUrl(P.shots[sh.id].pose.file), title: "pose reference", style: { height: "28px", borderRadius: "4px" } }),
+            h("button", { class: "sm ghost", title: "stop using the pose picture (the file stays)", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/pose/remove`, {})).then(reload) }, "✕ pose"))
+            : uploadBtn(`/api/projects/${pid}/shots/${sh.id}/pose/upload`, "↑ Pose ref"))));
     }
     const pendingKf = P.impact?.keyframes?.length || 0, pendingRefs = P.impact?.refs?.length || 0;
     wrap.append(
@@ -769,6 +845,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       h("div", { class: "card" }, h("h2", {}, "Render options"), renderOptionsForm(r, () => {}, { comfy, musicUpload: music })),
       h("div", { class: "card" }, h("h2", {}, "Models & LoRAs"), modelsEditor(models, comfy, () => {}, { rating: P.rating, presets: S.defaults?.model_presets })),
       h("div", { class: "card" }, h("h2", {}, "Live previews"), previewSettings(prev)),
+      deleteProjectCard(pid, P.title, 0),
       h("div", { class: "summary-box" }, h("span", { class: "muted" }, "Changes apply to this film only. You'll see what gets redone before anything is applied."), h("div", { class: "grow" }), applyBtn));
     return box;
   }
@@ -776,22 +853,45 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
   // ---- director chat
   function chatTab() {
     const log = h("div", { class: "chat" });
-    const input = area("", null, { rows: 2, placeholder: "e.g. make shot s02_03 a close-up and add rain to scene s02" });
+    const key = `chat:${pid}`;
+    const input = area(sessionStorage.getItem(key) || "", null, { rows: 2, placeholder: "e.g. make shot s02_03 a close-up and add rain to scene s02" });
+    input.addEventListener("input", () => sessionStorage.setItem(key, input.value));
+    const opText = (o) => `${o.op} ${o.shot_id || o.scene_id || o.character_id || o.location_id || ""} ${Object.keys(o.fields || {}).join(", ")}`;
+    function bubble(it) {
+      const status = h("div", {});
+      const setStatus = (t, cls) => status.replaceChildren(h("span", { class: "badge " + (cls || "") }, t));
+      if (it.status === "pending" && it.ops.length) {
+        const running = ["running", "queued"].includes(P.state?.status);
+        const apply = (restart) => async () => {
+          try { P = await act(() => API.post(`/api/projects/${pid}/chat_apply`, { id: it.id, restart }), restart ? "Applied; work restarted" : "Applied to the plan"); setStatus("applied", "ok"); }
+          catch (e) { setStatus("outdated"); }
+        };
+        status.append(h("div", { class: "row" },
+          h("button", { class: "sm primary", onclick: apply(false) }, "Apply"),
+          running ? h("button", { class: "sm", title: "stops the current job, applies the change and starts again; finished images and clips that the change doesn't touch are kept", onclick: apply(true) }, "Apply & restart now") : null,
+          h("button", { class: "sm ghost", onclick: async () => { await API.post(`/api/projects/${pid}/chat_discard`, { id: it.id }); setStatus("discarded"); } }, "Discard")));
+      } else if (it.ops.length) setStatus(it.status, it.status === "applied" ? "ok" : "");
+      const imp = it.impact || { keyframes: [], clips: [] };
+      return [h("div", { class: "bubble me" }, it.text),
+        h("div", { class: "bubble ai" }, h("div", {}, it.summary),
+          it.ops.length ? h("div", { class: "ops" }, it.ops.map(opText).join("\n")) : null,
+          it.ops.length ? h("div", { class: "small muted", style: { margin: "6px 0" } }, `Redoes ${imp.keyframes.length} keyframes, ${imp.clips.length} clips`) : null,
+          status)];
+    }
+    API.get(`/api/projects/${pid}/chat`).then((r) => { log.replaceChildren(...r.items.flatMap(bubble)); });
     const send = h("button", { class: "primary", onclick: async () => {
       const msg = input.value.trim(); if (!msg) return;
-      log.append(h("div", { class: "bubble me" }, msg)); input.value = ""; send.disabled = true;
+      log.append(h("div", { class: "bubble me" }, msg)); input.value = ""; sessionStorage.removeItem(key); send.disabled = true;
       const wait = h("div", { class: "bubble ai muted" }, "thinking…"); log.append(wait);
       try {
         const r = await API.post(`/api/projects/${pid}/chat`, { message: msg });
-        wait.remove();
-        const imp = r.impact;
-        log.append(h("div", { class: "bubble ai" }, h("div", {}, r.summary), r.ops.length ? h("div", { class: "ops" }, r.ops.map((o) => `${o.op} ${o.shot_id || o.scene_id || o.character_id || o.location_id || ""} ${Object.keys(o.fields || {}).join(", ")}`).join("\n")) : null,
-          r.ops.length ? h("div", { class: "small muted", style: { margin: "6px 0" } }, `Redoes ${imp.keyframes.length} keyframes, ${imp.clips.length} clips`) : null,
-          r.ops.length ? h("div", { class: "row" }, h("button", { class: "sm primary", onclick: async (e) => { P = await act(() => API.post(`/api/projects/${pid}/chat_apply`, { ops: r.ops }), "Applied to the plan"); e.target.closest(".row").replaceWith(h("span", { class: "badge ok" }, "applied")); } }, "Apply"), h("button", { class: "sm ghost", onclick: (e) => e.target.closest(".row").replaceWith(h("span", { class: "badge" }, "discarded")) }, "Discard")) : null));
+        wait.previousSibling.remove(); wait.remove();
+        log.append(...bubble(r));
       } catch (e) { wait.textContent = e.message; wait.classList.add("err"); }
       send.disabled = false;
     } }, "Send");
-    return h("div", { class: "col" }, h("div", { class: "notice" }, "Tell the director what to change in words. The LLM turns it into plan edits; you see them and what they'd redo before anything changes."), log, h("div", { class: "row" }, h("div", { class: "grow" }, input), send));
+    const clear = h("button", { class: "sm ghost", onclick: async () => { await API.post(`/api/projects/${pid}/chat_clear`, {}); log.replaceChildren(); } }, "Clear history");
+    return h("div", { class: "col" }, h("div", { class: "notice" }, "Tell the director what to change in words. The LLM turns it into plan edits; you see them and what they'd redo before anything changes. The history is kept with the project."), log, h("div", { class: "row" }, h("div", { class: "grow" }, input), send), h("div", {}, clear));
   }
 
   function logLine(e) { return h("div", { class: e.level }, `${new Date(e.t * 1000).toLocaleTimeString()}  ${e.msg}`); }
@@ -943,7 +1043,7 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
         box.append(h("div", { class: "row", style: { marginBottom: "10px" } }, sel(names, cur, pick), badge, h("div", { class: "grow" }),
           h("button", { onclick: async () => { const r = await act(() => API.post(`/api/prompts/${cur}/reset`), "Back to the default (your copy is kept as .bak)"); all[cur] = r; pick(cur); } }, "Reset to default"),
           h("button", { class: "primary", onclick: async () => { await act(() => API.put(`/api/prompts/${cur}`, { text: ta.value }), "Prompt saved"); all[cur] = { text: ta.value, custom: true }; pick(cur); } }, "Save prompt")),
-          h("div", { class: "muted small", style: { marginBottom: "8px" } }, "{{target_length}}, {{shot_length}}, {{max_shot}}, {{orientation}}, {{task}} and {{guide}} are filled in by the agent."), ta);
+          h("div", { class: "muted small", style: { marginBottom: "8px" } }, "{{target_length}}, {{shot_length}}, {{max_shot}}, {{pace}}, {{chain}}, {{orientation}}, {{task}} and {{guide}} are filled in by the agent."), ta);
         pick(cur);
       });
       return box;

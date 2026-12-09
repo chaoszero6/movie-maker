@@ -176,7 +176,8 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
         const imp = await act(() => API.post(`/api/projects/${pid}/impact`, { render: r, models }));
         if (imp.refs.length && !(await confirmBox("Save the defaults?", `This makes ${imp.refs.length} series picture${imp.refs.length > 1 ? "s" : ""} again on the next run.`, "Save"))) return;
         P = await act(() => API.patch(`/api/projects/${pid}`, { render: r, models, guides: conf }), "Defaults saved"); draw();
-      } }, "Save defaults")));
+      } }, "Save defaults")),
+      deleteProjectCard(pid, P.title, (P.episode_list || []).length));
   }
 
   function draw() { drawHeader(); body.innerHTML = ""; body.append(tabs[tab]()); }

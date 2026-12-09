@@ -14,7 +14,7 @@ def setup(tmp_path: Path):
              "continuous_with_next": True},
             {"id": "b", "duration_s": 2, "characters": ["ann"], "keyframe_prompt": "k2", "video_prompt": "v2"}]}]})
     s = config.load()
-    data = {"render": config.default_render(), "models": s["models"], "refs": {}, "shots": {}, "title": "T",
+    data = {"render": config.default_render() | {"keyframe_mode": "shot", "prompt_rev": 1}, "models": s["models"], "refs": {}, "shots": {}, "title": "T",
             "previews": {}, "seed_offsets": {}, "rating": "adult"}
     return plan, s, data
 
@@ -54,8 +54,8 @@ def test_patched_clip_and_picked_candidate_make_downstream_stale(tmp_path):
     sp = agent.specs(data, plan, s, tmp_path)
     data["film"] = {"sig": sp["film"]["sig"], "file": "T.mp4"}
     (tmp_path / "T.mp4").write_bytes(b"x")
-    assert agent.impact(data, plan, s, tmp_path) == {"plan": False, "refs": [], "keyframes": [], "clips": [], "sound": [],
-                                                     "film": False}
+    assert agent.impact(data, plan, s, tmp_path) == {"plan": False, "refs": [], "keyframes": [], "clips": [], "reangles": [],
+                                                     "chain_cascade": [], "sound": [], "film": False}
     # a review patch swaps the clip file, keeping its signature: only the film is redone
     (tmp_path / "a-fix.mp4").write_bytes(b"x")
     data["shots"]["a"]["clip"]["file"] = "a-fix.mp4"

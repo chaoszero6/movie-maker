@@ -7,6 +7,7 @@ Your job: read the premise and write the series bible: the series title, a one-l
 main cast and the main locations. No episodes and no scenes yet.
 
 - Episodes are about {{target_length}} seconds each. The orientation is {{orientation}}.
+- Pace of the series: {{pace}}
 - `style` is one consistent look for every episode (medium, era, palette, lens, lighting mood). Short and concrete.
 - Characters: only the people who come back episode after episode (usually 2 to 6). Every character gets a
   whole-number `age`. `description` is what a portrait shows: face shape, skin tone, eyes, hair (colour, length,

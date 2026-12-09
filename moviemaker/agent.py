@@ -23,20 +23,21 @@ from typing import Callable, Optional
 
 from . import guides as G
 from . import assemble as asm
-from . import config, rating, resources, series as SR, sound, workflows
+from . import config, poses, rating, resources, series as SR, sound, workflows
 from .comfy import Cancelled, Comfy, ComfyError
 from .gpu import GPUBusy, Manager, session
-from .keyframes import (GraphRefused, character_prompt, image_job, keyframe_prompt, keyframe_refs,
+from .keyframes import (GraphRefused, edit_job, edit_prompt, blocking_text, character_prompt, is_contact, image_job, keyframe_prompt, keyframe_refs,
                         location_prompt)
 from .llm import LLMAborted, LLMError, LLMRefused, client
-from .planner import Guides, make_plan, needs_story, write_series_bible, write_story
+from .planner import Guides, make_plan, needs_story, required_block, write_series_bible, write_story
 from .project import Project, film_filename, file_hash, sig, unique_path
 from .resources import ResourceLow
 
 log = logging.getLogger("moviemaker.agent")
-from .render import clip_job, clip_mode, next_shot, patch_job, poster, ref2va_prompt
+from .render import (clip_job, clip_mode, next_shot, patch_job, poster, ref2va_prompt, shot_start,
+                     video_cast_prompt)
 from .reviewer import Op, classify, director, review_keyframe
-from .schema import Plan, Shot, frames_for, plan_problems
+from .schema import CameraAngle, Plan, Shot, frames_for, plan_problems
 
 Emit = Callable[[str, str, dict], None]   # (project id, kind, data)
 
@@ -136,7 +137,8 @@ def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | N
             key = f"{kind}:{it.id}"
             o = once.get(key, {})
             models = stage_models(data, kind, once=o.get("models"))
-            prompt = character_prompt(plan, it) if kind == "character" else location_prompt(plan, it)
+            prompt = (character_prompt(plan, it, int(r.get("prompt_rev", 1))) if kind == "character"
+                      else location_prompt(plan, it))
             prompt = "\n".join(x for x in (prompt, _triggers(models["loras"] + extra, lib)) if x)
             size = (1024, 1024) if kind == "character" else workflows.keyframe_size(r)
             seed, seed_sig = _seed(data, key)
@@ -151,12 +153,64 @@ def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | N
     return out
 
 
+def _chain_dep(out: dict, data: dict, prev_id: str, what: str) -> str:
+    """What a shot that continues from the previous clip depends on: the hash of that clip's tail (or last frame)
+    once it is rendered and current; until then the clip's own signature, so a redo of one clip makes the next
+    ones in its scene stale, and a patch that leaves the last frames alone does not."""
+    spec = out["clips"][prev_id]
+    entry = (data["shots"].get(prev_id) or {}).get("clip") or {}
+    if spec["current"] and (entry.get(what) or {}).get("hash"):
+        return entry[what]["hash"]
+    return "pending:" + spec["sig"]
+
+
+def _chain_refs(plan: Plan, shot: Shot, prev: Shot, r: dict) -> list[tuple[str, str]]:
+    """Character sheets for a shot that continues or cuts from the previous clip: people new to the shot (or the
+    planner's `ref_characters`); with chain_refs=all, the whole cast of the shot."""
+    if r.get("chain_refs", "entering") == "all":
+        ids = list(shot.characters)
+    else:
+        ids = list(shot.ref_characters) or [c for c in shot.characters if c not in prev.characters]
+    return [(f"character:{c}", plan.character(c).name) for c in ids if c in shot.characters and plan.character(c)][:9]
+
+
+def _reangle_spec(data: dict, plan: Plan, shot: Shot, prev: Shot, out: dict, ksize: tuple, q: tuple, neg: str,
+                  extra: list, once: dict, pdir: Path) -> dict:
+    """The keyframe of a `cut` shot: the previous clip's last frame seen from a new camera angle, by the Qwen
+    multi-angle LoRA ('<qma> {view} {elevation} {distance}'). Made in the clips stage, once that frame exists."""
+    r = data["render"]
+    target = f"keyframe:{shot.id}"
+    cam = shot.camera or CameraAngle()
+    prompt = f"<qma> {cam.view} {cam.elevation} {cam.distance}"
+    models = stage_models(data, "keyframe", shot, once.get(target, {}).get("models"))
+    lora = data["models"].get("reangle_lora") or {}
+    if lora.get("name"):
+        models = dict(models, loras=list(models["loras"]) + [{"name": lora["name"], "enabled": True,
+                                                              "strength": float(lora.get("strength", 1.0))}])
+    turbo = bool(r.get("qwen_turbo"))       # draft: the turbo LoRA and its steps/cfg
+    kq = q if turbo else (int(r.get("reangle_steps", 30)), float(r.get("reangle_cfg", 3.0)), "euler", "simple", q[4])
+    kextra = extra if turbo else []
+    seed, seed_sig = _seed(data, target)
+    src = _chain_dep(out, data, prev.id, "last")
+    spec = {"key": target, "shot": shot.id, "kind": "reangle", "source": prev.id, "prompt": prompt, "text": prompt,
+            "models": models, "extra_loras": kextra, "size": ksize, "seed": seed, "q": kq, "negative": neg,
+            "refs": [], "candidates": 1, "pose": None}
+    spec["sig"] = sig("reangle", prompt, src, models, kextra, ksize, kq, neg, seed_sig)
+    spec["hard"] = sig(ksize)
+    entry = (data["shots"].get(shot.id) or {}).get("keyframe")
+    spec["current"] = is_current(entry, spec, pdir)
+    spec["dep"] = _dep_sig(entry, spec, pdir, with_file=True)
+    return spec
+
+
 def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
     """Everything the film needs, with signatures and whether the stored output is current."""
     r = data["render"]
     lib = settings.get("lora_library", {})
     once = once or {}
-    out = {"refs": ref_specs(data, plan, settings, pdir, once), "keyframes": {}, "clips": {}, "film": None}
+    out = {"refs": ref_specs(data, plan, settings, pdir, once), "keyframes": {}, "reangles": {}, "clips": {},
+           "film": None}
+    kmode = r.get("keyframe_mode", "shot")
     neg = r.get("qwen_negative", "")
     q = _qwen(r)
     extra = _image_extra_loras(data)
@@ -164,6 +218,8 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
     # -- keyframes
     ksize = workflows.keyframe_size(r)
     for scene, shot in plan.shots():
+        if shot_start(scene, shot, kmode) != "keyframe":     # continues or cuts from the previous clip
+            continue
         target = f"keyframe:{shot.id}"
         o = once.get(target, {})
         st = data["shots"].get(shot.id, {})
@@ -171,14 +227,37 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
         fix = st.get("fix") or {}
         text = fix["prompt"] if fix.get("for") == _h(shot.keyframe_prompt) else shot.keyframe_prompt
         refs = keyframe_refs(plan, scene, shot)
-        prompt = keyframe_prompt(plan, scene, shot, text, _triggers(models["loras"] + extra, lib))
-        seed, seed_sig = _seed(data, target)
+        rev = int(r.get("prompt_rev", 1))
+        kq, kneg, kextra = q, neg, extra
         n = max(1, min(4, int(r.get("keyframe_candidates", 1))))
+        contact = rev >= 2 and r.get("contact_boost", True) and is_contact(shot)
+        if contact:       # touching bodies fuse easily: real CFG (so the negative works), more steps, no turbo
+            kq = (max(q[0], int(r.get("contact_steps", 20))), max(q[1], float(r.get("contact_cfg", 3.0))), *q[2:])
+            kneg = ", ".join(x for x in (neg, r.get("contact_negative", "")) if x)
+            turbo = (data["models"].get("qwen_turbo_lora") or {}).get("name")
+            kextra = [l for l in extra if l["name"] != turbo]
+            n = max(n, min(4, int(r.get("contact_candidates", 3))))
+        prompt = keyframe_prompt(plan, scene, shot, text, _triggers(models["loras"] + kextra, lib), rev)
+        pose = (st.get("pose") or {}).get("file")
+        if pose and not (pdir / pose).is_file():
+            pose = None
+        if not pose and shot.pose_id:        # the pose library (adult poses only in adult films)
+            entry_ = poses.get(shot.pose_id)
+            img = poses.image(shot.pose_id) if entry_ and poses.allowed(entry_, data.get("rating") == "adult") else None
+            pose = str(img) if img else None
+        if contact:
+            k = len(shot.characters)
+            prompt += (f"\nExactly {k} people. Each has one head, two arms and two legs; their bodies are separate "
+                       f"and do not merge.")
+        if pose:
+            prompt += (f"\nArrange the people exactly as posed in <image{len(refs) + 1}>; take faces, bodies and "
+                       f"clothes only from their own pictures.")
+        seed, seed_sig = _seed(data, target)
         spec = {"key": target, "shot": shot.id, "prompt": prompt, "text": text, "models": models,
-                "extra_loras": extra, "size": ksize, "seed": seed, "q": q, "negative": neg, "refs": refs,
-                "candidates": n}
-        spec["sig"] = sig("kf", prompt, [out["refs"][k]["dep"] for k, _ in refs], models, extra, ksize, q, neg,
-                          seed_sig, n)
+                "extra_loras": kextra, "size": ksize, "seed": seed, "q": kq, "negative": kneg, "refs": refs,
+                "candidates": n, "pose": pose}
+        spec["sig"] = sig("kf", prompt, [out["refs"][k]["dep"] for k, _ in refs], models, kextra, ksize, kq, kneg,
+                          seed_sig, n, file_hash(pdir / pose) if pose else "")
         spec["hard"] = sig(ksize)
         entry = st.get("keyframe")
         spec["current"] = is_current(entry, spec, pdir)
@@ -191,6 +270,12 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
         target = f"clip:{shot.id}"
         o = once.get(target, {})
         mode = clip_mode(plan, scene, shot, r.get("clip_mode", "auto"))
+        start = shot_start(scene, shot, kmode)
+        ids = [s.id for s in scene.shots]
+        prev = scene.shots[ids.index(shot.id) - 1] if ids.index(shot.id) else None
+        if kmode == "scene":          # no fl2va into the next shot: the next shot continues from this clip instead
+            mode = "chain" if start == "continue" else (
+                shot.overrides.mode if shot.overrides.mode in ("i2va", "ref2va", "t2va") else "i2va")
         p1 = stage_models(data, "video_pass1", shot, o.get("models"))
         p2m = stage_models(data, "video_pass2", shot, o.get("models"))
         p2_on = shot.overrides.pass2_enabled if shot.overrides.pass2_enabled is not None else r.get("pass2_enabled")
@@ -200,29 +285,45 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
                                 else r.get("pass2_denoise", 0.35)),
                   inherit_loras=bool(r.get("pass2_inherit_loras", True)))
         prompt = shot.video_prompt
+        if int(r.get("prompt_rev", 1)) >= 2:
+            prompt = "\n".join(x for x in (video_cast_prompt(plan, shot, int(r.get("prompt_rev", 1))), prompt) if x)
         refs = []
         if mode == "ref2va":
             refs = [(k, lbl) for k, lbl in keyframe_refs(plan, scene, shot)][:9]
+            prompt = ref2va_prompt([lbl for _, lbl in refs], prompt)
+        elif start != "keyframe":
+            refs = _chain_refs(plan, shot, prev, r)
+            if start == "continue":
+                prompt = "The video continues seamlessly from the guide clip.\n" + prompt
             prompt = ref2va_prompt([lbl for _, lbl in refs], prompt)
         loras = p1["loras"] + (p2m["loras"] if p2["enabled"] else [])
         prompt = "\n".join(x for x in (prompt, _triggers(loras, lib)) if x)
         first = shot.id if mode in ("i2va", "fl2va") else None
         nxt = next_shot(plan, shot) if mode == "fl2va" else None
-        frames = frames_for(shot.duration_s)
+        overlap = int(r.get("chain_overlap_frames", 22)) if mode == "chain" else 0
+        frames = frames_for(shot.duration_s + overlap / 24)
         seed, seed_sig = _seed(data, target)
+        if start == "cut":            # a new angle: the previous clip's last frame, re-shot by the camera-angle LoRA
+            out["reangles"][shot.id] = _reangle_spec(data, plan, shot, prev, out, ksize, q, neg, extra, once, pdir)
         seed2, _ = _seed(data, target + ":p2")
         if shot.overrides.seed is not None:
             seed, seed_sig = int(shot.overrides.seed), f"set:{shot.overrides.seed}"
-        deps = [out["keyframes"][first]["dep"] if first else None,
-                out["keyframes"][nxt.id]["dep"] if nxt else None,
+        kdeps = {**out["keyframes"], **out["reangles"]}
+        deps = [kdeps[first]["dep"] if first else None,
+                kdeps[nxt.id]["dep"] if nxt else None,
                 [out["refs"][k]["dep"] for k, _ in refs]]
+        if mode == "chain":
+            deps.append(_chain_dep(out, data, prev.id, "tail"))
         render_keys = ("sampler", "scheduler", "pass1_steps", "ref_image_size")
         spec = {"key": target, "shot": shot.id, "scene": scene.id, "mode": mode, "prompt": prompt, "p1": p1,
                 "p2": p2, "size": size1, "frames": frames, "first": first, "last": nxt.id if nxt else None,
                 "refs": refs, "seed": seed, "seed2": seed2,
-                "final_size": workflows.final_size(r, p2["enabled"])}
+                "final_size": workflows.final_size(r, p2["enabled"]),
+                "tail_of": prev.id if mode == "chain" else None, "trim_first": overlap}
         spec["sig"] = sig("clip", mode, prompt, frames, deps, p1, p2, size1, {k: r.get(k) for k in render_keys},
                           seed_sig)
+        if kmode == "scene":          # chaining settings only matter (and only change the signature) in scene mode
+            spec["sig"] = sig(spec["sig"], "scene", overlap, start)
         spec["hard"] = sig(size1, spec["final_size"], frames)
         entry = data["shots"].get(shot.id, {}).get("clip")
         spec["current"] = is_current(entry, spec, pdir)
@@ -262,6 +363,10 @@ def impact(data: dict, plan: Plan | None, settings: dict, pdir: Path) -> dict:
             "refs": [k for k, s in sp["refs"].items() if not s["current"]],
             "keyframes": [k for k, s in sp["keyframes"].items() if not s["current"]],
             "clips": [k for k, s in sp["clips"].items() if not s["current"]],
+            "reangles": [k for k, s in sp["reangles"].items() if not s["current"]],
+            # clips that are stale only because the clip they continue from is
+            "chain_cascade": [k for k, s in sp["clips"].items() if not s["current"] and s.get("tail_of")
+                              and not sp["clips"][s["tail_of"]]["current"]],
             "sound": [k for k, s in sound.asset_specs(data, plan, settings, pdir).items() if not s["current"]],
             "film": not sp["film"]["current"]}
 
@@ -370,7 +475,7 @@ def apply_ops(plan: Plan, ops: list[Op]) -> Plan:
         if op.op == "update_shot":
             _, sh = p.shot(op.shot_id)
             allowed = {"duration_s", "characters", "location_id", "keyframe_prompt", "video_prompt",
-                       "continuous_with_next"}
+                       "continuous_with_next", "blocking", "start", "camera", "ref_characters", "pose_id"}
             data = sh.model_dump(mode="json") | {k: v for k, v in op.fields.items() if k in allowed}
             new = Shot.model_validate(data)
             for sc in p.scenes:
@@ -397,7 +502,7 @@ def apply_ops(plan: Plan, ops: list[Op]) -> Plan:
                     setattr(sc, k, op.fields[k])
         elif op.op == "update_character":
             c = p.character(op.character_id)
-            for k in ("name", "description", "wardrobe", "voice"):     # never the age
+            for k in ("name", "description", "wardrobe", "voice", "height_cm", "body"):     # never the age
                 if k in op.fields:
                     setattr(c, k, op.fields[k])
         elif op.op == "update_location":
@@ -465,6 +570,8 @@ class Runner:
 
     # -------------------------------------------------------------------------------------------- run
     def run(self) -> None:
+        if self.task.once.get("poses"):
+            return self._pose_pictures(list(self.task.once["poses"]))
         d = self.data()
         if d.get("refused"):
             self.state(status="refused", message=d["refused"])
@@ -527,7 +634,7 @@ class Runner:
                 if allow and any((G.get(i) or {}).get("rating") == "adult" for i in film):
                     extra += G.ADULT_RULE
                 extra += self._series_context(SR.STORY_RULE)
-                out = write_story(self.llm("planner"), text, d.get("notes", ""), d["render"], self.log, extra=extra)
+                out = write_story(self.llm("planner"), text, self._notes(d), d["render"], self.log, extra=extra)
                 story = out.story
                 if not d.get("title"):
                     self.p.update(lambda x: x.update(title=out.title))
@@ -614,7 +721,7 @@ class Runner:
         d = self.data()
         bible = self.p.bible()
         premise = d["input"]["text"]
-        reason = rating.refusal(None, premise, d.get("notes", ""))
+        reason = rating.refusal(None, premise, self._notes(d))
         if reason:
             raise Refused(reason, sticky=True)
         if bible is None:
@@ -629,6 +736,7 @@ class Runner:
         plan = bible.as_plan()
         self._content_gate(plan, premise)
         self.check_stop()
+        self._edits(plan)
         refs = [s for s in ref_specs(self.data(), plan, self.settings, self.p.dir, self.task.once).values()
                 if not s["current"]]
         if refs:
@@ -642,7 +750,7 @@ class Runner:
         parts = self.p.dir / "work" / "plan_parts"
         parts.mkdir(parents=True, exist_ok=True)
         sp, series_bible = self._series()
-        sig_now = _h(story + d.get("notes", "") + json.dumps(d["render"], sort_keys=True) +
+        sig_now = _h(story + self._notes(d) + json.dumps(d["render"], sort_keys=True) +
                      config.prompt_text("planner") + config.prompt_text("shot_prompt_guide") + G.signature(d) +
                      json.dumps(G.project_conf(d), sort_keys=True) + SR.bible_sig(series_bible))
         marker = parts / "inputs.sig"
@@ -658,17 +766,26 @@ class Runner:
             self.check_stop()
 
         # stop early when the story itself is refused, before the planner works on it
-        reason = rating.refusal(None, story, d.get("notes", ""))
+        reason = rating.refusal(None, story, self._notes(d))
         if reason:
             raise Refused(reason, sticky=True)
         conf = G.project_conf(d)
         gd = Guides(film=conf["film"], pool=G.pool(d), allow_adult=self._guides_allowed_before_cast(story),
                     vet=lambda sketch: self._vet_cast(sketch, story))
         more = (lambda b: SR.name_clashes(b.characters, b.locations, series_bible)) if series_bible else None
-        return make_plan(self.llm("planner"), story, d.get("title", ""), d.get("notes", ""), d["render"],
-                         self.log, existing_bible=bible, done_scenes=done, save_part=save_part, guides=gd,
+        return make_plan(self.llm("planner"), story, d.get("title", ""), self._notes(d), d["render"],
+                         self.log, required=d.get("must_include"), existing_bible=bible, done_scenes=done, save_part=save_part, guides=gd,
                          series_extra=self._series_context(SR.PLAN_RULE), more_check=more,
-                         series_bible=series_bible)
+                         series_bible=series_bible, status=self._plan_status)
+
+    @staticmethod
+    def _notes(d: dict) -> str:
+        """The directing notes as the story and plan steps see them: the user's notes plus the REQUIRED list."""
+        return (d.get("notes", "") + required_block(d.get("must_include"))).strip()
+
+    def _plan_status(self, msg: str, done: int, total: int) -> None:
+        self.log(msg)
+        self.state(stage="plan", message=msg, progress={"done": done, "total": total} if done < total else None)
 
     # ------------------------------------------------------------------------------------------ guides
     def _guides_allowed_before_cast(self, text: str) -> bool:
@@ -677,7 +794,7 @@ class Runner:
         d = self.data()
         if not G.any_adult(d, include_pool=True):
             return False
-        if rating.has_minor(None, text, d.get("notes", "")):
+        if rating.has_minor(None, text, self._notes(d)):
             if G.any_adult(d):
                 raise Refused("this film uses an adult guide, and the story or notes mention a minor", sticky=True)
             self.log("adult scene guides left out: the story or notes mention a minor")
@@ -689,25 +806,25 @@ class Runner:
         d = self.data()
         if not G.any_adult(d, sketch, include_pool=True):
             return False
-        value, reasons = rating.rate(sketch, story, d.get("notes", ""))
+        value, reasons = rating.rate(sketch, story, self._notes(d))
         if value == "adult":
             return True
         if G.any_adult(d):           # a film-wide adult guide with a cast that is not all adults
-            minor = rating.has_minor(sketch, story, d.get("notes", ""))
+            minor = rating.has_minor(sketch, story, self._notes(d))
             raise Refused("this film uses an adult guide, but not every character is an adult with a stated age"
                           + (f" ({'; '.join(reasons[:3])})" if reasons else ""), sticky=minor)
         return False
 
     def _rate(self, plan: Plan, story: str) -> str:
         d = self.data()
-        reason = rating.refusal(plan, story, d.get("notes", ""))
+        reason = rating.refusal(plan, story, self._notes(d))
         if reason:
             raise Refused(reason, sticky=True)
-        value, reasons = rating.rate(plan, story, d.get("notes", ""))
+        value, reasons = rating.rate(plan, story, self._notes(d))
         if value != "adult" and G.any_adult(d, plan):
             raise Refused("an adult guide is attached to this film, but not every character is an adult with a "
                           "stated age; remove the guide or fix the cast", sticky=rating.has_minor(plan, story,
-                                                                                               d.get("notes", "")))
+                                                                                               self._notes(d)))
         if value != d.get("rating") or reasons != d.get("rating_reasons"):
             self.p.update(lambda x: x.update(rating=value, rating_reasons=reasons))
             self.log(f"rating: {value}" + (f" ({'; '.join(reasons[:3])})" if reasons else ""))
@@ -718,8 +835,10 @@ class Runner:
         if self._rate(plan, story) == "adult":
             return
         d = self.data()
-        minor = rating.has_minor(plan, story, d.get("notes", ""))
-        texts = [("story", story), ("directing notes", d.get("notes", ""))] + plan.all_text()
+        minor = rating.has_minor(plan, story, self._notes(d))
+        texts = [("story", story), ("directing notes", self._notes(d))] + plan.all_text()
+        texts += [(f"image edit of {e['target']}", e["prompt"]) for e in d.get("edits_pending", [])
+                  if e.get("prompt")]
         texts += [(f"shot {sid} revised keyframe prompt", st["fix"]["prompt"])
                   for sid, st in d["shots"].items() if st.get("fix")]
         strong = rating.content_problems(texts)
@@ -779,7 +898,204 @@ class Runner:
             self.state(message=before or "rendering")
             work()
 
+    def _edits(self, plan: Plan) -> None:
+        """Image edits the user asked for (paint + instruction, zoom, camera): each becomes a new, pinned candidate
+        of its keyframe or reference picture. The old picture stays in `candidates`, so picking it again is the undo."""
+        todo = list(self.data().get("edits_pending") or [])
+        if not todo:
+            return
+        self._gpu(lambda: [self._make_edit(plan, e) for e in todo])
+
+    def _make_edit(self, plan: Plan, e: dict) -> None:
+        self.check_stop()
+        d = self.data()
+        r = d["render"]
+        target = e["target"]
+        kind_key, _, ident = target.partition(":")
+        is_kf = kind_key == "keyframe"
+        entry = (d["shots"].get(ident, {}).get("keyframe") if is_kf else d["refs"].get(target)) or {}
+        src = self.p.dir / e["source"]
+
+        def finish(status: str, out: Path | None = None) -> None:
+            def fn(x, out=out):
+                x["edits_pending"] = [p for p in x.get("edits_pending", []) if p["id"] != e["id"]]
+                x["edits_done"] = (x.get("edits_done", []) + [dict(e, status=status)])[-50:]
+                ent = (x["shots"].get(ident, {}).get("keyframe") if is_kf else x["refs"].get(target))
+                if out is not None and ent is not None:
+                    rel = self.p.rel(out)
+                    ent["candidates"] = list(ent.get("candidates") or [ent["file"]]) + [rel]
+                    ent.update(file=rel, pinned=True, user=False, sig="edit:" + e["id"])
+                    ent["edits"] = list(ent.get("edits") or []) + [
+                        {"id": e["id"], "kind": e["kind"], "prompt": e.get("prompt", ""), "from": e["source"]}]
+            self.p.update(fn)
+
+        if not src.is_file() or not entry:
+            self.log(f"skipped the edit of {target}: its picture is gone", "warn")
+            finish("skipped")
+            return
+        shot = None
+        if is_kf:
+            try:
+                shot = plan.shot(ident)[1]
+            except Exception:       # noqa: BLE001
+                shot = None
+        stage = "keyframe" if is_kf else kind_key
+        models = stage_models(d, stage, shot)
+        q = _qwen(r)
+        neg = r.get("qwen_negative", "")
+        extra = _image_extra_loras(d)
+        seed = int(_h(e["id"])[:8], 16) % (2 ** 31)
+        label = f"edit {target} ({e['kind']})"
+        self._set_job(kind="edit", target=target, label=label)
+        out = self.p.dir / ("keyframes" if is_kf else "refs") / f"{target.replace(':', '_')}-edit-{e['id']}.png"
+        sub = f"moviemaker/{self.p.id}"
+        from PIL import Image
+        with Image.open(src) as im:
+            size = im.size
+        if e["kind"] == "camera":
+            cam = e.get("camera") or {}
+            lora = d["models"].get("reangle_lora") or {}
+            if not lora.get("name"):
+                raise RuntimeError("no camera-angle LoRA is set up (Settings → Models)")
+            models = dict(models, loras=list(models["loras"]) + [{"name": lora["name"], "enabled": True,
+                                                                  "strength": float(lora.get("strength", 1.0))}])
+            turbo = bool(r.get("qwen_turbo"))
+            cq = q if turbo else (int(r.get("reangle_steps", 30)), float(r.get("reangle_cfg", 3.0)), "euler",
+                                  "simple", q[4])
+            image_job(self.comfy, models=models, prompt=f"<qma> {cam.get('view')} {cam.get('elevation')} "
+                      f"{cam.get('distance')}", negative=neg, refs=[src], size=size, steps=cq[0], cfg=cq[1],
+                      sampler=cq[2], scheduler=cq[3], seed=seed, ref_resolution=cq[4],
+                      extra_loras=extra if turbo else [], out=out, label=label, on_event=self._on_comfy,
+                      check_graph=self._check_graph, subfolder=sub)
+        else:
+            who = plan.character(e["character"]) if e.get("character") else None
+            refs = []
+            if who is not None:
+                sheet = (d["refs"].get(f"character:{who.id}") or {}).get("file")
+                if sheet and (self.p.dir / sheet).is_file():
+                    refs.append(self.p.dir / sheet)
+                else:
+                    who = None
+            mask = self.p.dir / e["mask"] if e.get("mask") else None
+            edit_job(self.comfy, models=models, edit=e, prompt=edit_prompt(e, who), negative=neg, source=src,
+                     mask=mask, refs=refs, steps=q[0], cfg=q[1], sampler=q[2], scheduler=q[3], seed=seed,
+                     ref_resolution=q[4], extra_loras=extra, out=out, label=label, on_event=self._on_comfy,
+                     check_graph=self._check_graph, subfolder=sub)
+        finish("done", out)
+        self.emit("asset", {"target": target, "file": self.p.rel(out)})
+        self.log(f"edited {target}: {e['kind']}")
+
+    def _poses(self, plan: Plan) -> None:
+        """Pose pictures (shared by every film) that this plan names but that are not made yet."""
+        adult = self.data().get("rating") == "adult"
+        todo = {}
+        for _, sh in plan.shots():
+            e = poses.get(sh.pose_id) if sh.pose_id else None
+            if e and not poses.image(e["id"]):
+                if poses.allowed(e, adult):
+                    todo[e["id"]] = e
+                else:
+                    self.log(f"pose {e['id']} is for adult films only; shot {sh.id} is made without it", "warn")
+        if todo:
+            self._draw_poses(list(todo.values()))
+
+    def _pose_models(self, d: dict, e: dict) -> dict:
+        """Image models for a pose picture. Adult poses add the library's adult Qwen LoRA (the bodies then touch
+        properly); an all-ages pose never carries one, because the picture is shared by every film."""
+        models = stage_models(d, "keyframe")
+        lib = self.settings.get("lora_library", {})
+        mature = [n for n, x in lib.items() if x.get("engine") == "qwen" and x.get("rating") == "mature"]
+        loras = [l for l in models["loras"] if l["name"] not in mature]
+        if e.get("rating") == "adult" and mature:
+            have = {l["name"]: l for l in models["loras"] if l["name"] in mature}
+            for n in mature[:1]:
+                loras.append(have.get(n) or {"name": n, "enabled": True,
+                                             "strength": float(lib[n].get("default_strength", 1.0)) * 0.8})
+        return dict(models, loras=loras)
+
+    def _make_pose(self, e: dict, attempt: int = 0) -> None:
+        self.check_stop()
+        d = self.data()
+        r = d["render"]
+        q = _qwen(r)
+        turbo = (d["models"].get("qwen_turbo_lora") or {}).get("name")
+        # real guidance (so the negative text works) and no speed LoRA: two bodies need the care
+        steps, cfg = max(q[0], int(r.get("contact_steps", 20))), max(q[1], float(r.get("contact_cfg", 3.0)))
+        extra = [l for l in _image_extra_loras(d) if l["name"] != turbo]
+        negative = ", ".join(x for x in (r.get("qwen_negative", ""), poses.NEGATIVE) if x)
+        label = f"pose picture: {e['title']}" + (f" (try {attempt + 1})" if attempt else "")
+        self._set_job(kind="ref", target=f"pose:{e['id']}", label=label)
+        out = self.p.dir / "work" / f"pose-{e['id']}-{attempt}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        image_job(self.comfy, models=self._pose_models(d, e), prompt=poses.prompt(e), negative=negative, refs=[],
+                  size=workflows.keyframe_size(r), steps=steps, cfg=cfg, sampler=q[2], scheduler=q[3],
+                  seed=(int(_h(e["id"])[:8], 16) + attempt * 7919) % (2 ** 31), ref_resolution=q[4],
+                  extra_loras=extra, out=out, label=label, on_event=self._on_comfy, check_graph=self._check_graph,
+                  subfolder=f"moviemaker/{self.p.id}")
+
+    def _draw_poses(self, entries: list[dict]) -> None:
+        """Draw pose pictures, look at each with the vision reviewer, and draw again (up to 3 tries) while a picture
+        has extra limbs, a third figure or a wrongly sized setting. The best try is kept; older pictures are set aside."""
+        d = self.data()
+        name = d["llm"].get("reviewer") or self.settings["llm"].get("reviewer") or d["llm"].get("planner")
+        prof = self.settings["llm"]["profiles"].get(name or "")
+        llm = client(self.settings, name) if prof and prof.get("vision") and d["agent"].get("review_keyframes") else None
+        if not llm:
+            self.log("no vision reviewer is set up: pose pictures are drawn once and not checked", "warn")
+        best: dict[str, tuple] = {}
+        pending = list(entries)
+        for attempt in range(3 if llm else 1):
+            if not pending:
+                break
+            self._gpu(lambda: [self._make_pose(e, attempt) for e in pending])
+            again = []
+            for e in pending:
+                f = self.p.dir / "work" / f"pose-{e['id']}-{attempt}.png"
+                rv = None
+                if llm:
+                    self.state(message=f"checking the pose picture {e['id']}")
+                    try:
+                        rv = review_keyframe(llm, image=f, refs=[], prompt=poses.review_prompt(e), style="",
+                                             log=self.log, blocking=e["blocking"], contact=True)
+                    except LLMRefused as x:
+                        self.log(f"the review of pose {e['id']} was declined: {x}", "warn")
+                score = rv.score if rv else 7
+                if e["id"] not in best or score > best[e["id"]][0]:
+                    best[e["id"]] = (score, f, rv.model_dump() if rv else None)
+                if rv and not rv.passed:
+                    self.log(f"pose {e['id']} try {attempt + 1}: {rv.score}/10, {'; '.join(rv.problems[:3])}")
+                    again.append(e)
+            pending = again
+        for pid, (score, f, rv) in best.items():
+            poses.save_image(pid, f, rv)
+            self.log(f"pose picture {pid} saved (review {score}/10)")
+
+    def _pose_pictures(self, ids: list[str]) -> None:
+        """Draw (or, with `redo`, draw again) pose pictures of the library, using this project's image models. The
+        project's own state (its film, its approvals) is left exactly as it was."""
+        before = copy.deepcopy(self.task.once.get("state") or self.data()["state"])   # as it was before it was queued
+        adult = self.data().get("rating") == "adult"
+        redo = bool(self.task.once.get("redo"))
+        try:
+            todo = [e for e in (poses.get(i) for i in ids) if e and (redo or not poses.image(e["id"]))]
+            skip = [e["id"] for e in todo if not poses.allowed(e, adult)]
+            if skip:
+                self.log(f"adult poses are drawn from an adult project only; left out: {', '.join(skip)}", "warn")
+            todo = [e for e in todo if e["id"] not in skip]
+            if todo:
+                self.log(f"drawing {len(todo)} pose pictures")
+                self._draw_poses(todo)
+            self.log("pose pictures ready")
+        except Exception as e:  # noqa: BLE001 - the library job must never break the project it ran in
+            self.log(f"pose pictures stopped: {e}", "error")
+        finally:
+            self.p.update(lambda x: x.update(state=before))
+            self.emit("state", {"state": before})
+            self.emit("job", {"job": None})
+
     def _images(self, plan: Plan, story: str) -> None:
+        self._edits(plan)
+        self._poses(plan)
         max_redo = int(self.data()["agent"].get("max_redo", 2))
         for round_ in range(max_redo + 2):
             d = self.data()
@@ -821,6 +1137,11 @@ class Runner:
             self.state(stage="keyframes", progress={"done": done, "total": total})
             d = self.data()
             ref_files = [self.p.dir / d["refs"][k]["file"] for k, _ in s["refs"] if k in d["refs"]]
+            if s.get("pose"):
+                if (self.p.dir / s["pose"]).is_file():
+                    ref_files.append(self.p.dir / s["pose"])
+                else:        # a library pose picture was set aside or is being redrawn: go on without it
+                    self.log(f"pose picture {Path(s['pose']).name} is not there; keyframe {s['shot']} is made without it", "warn")
             files = []
             for c in range(s["candidates"]):
                 self._set_job(kind="keyframe", target=s["key"],
@@ -862,7 +1183,7 @@ class Runner:
             d = self.data()
             st = d["shots"].get(shot.id, {})
             kf = st.get("keyframe")
-            if not kf or kf.get("review") or kf.get("user") or kf.get("pinned"):
+            if not kf or kf.get("review") or kf.get("user") or kf.get("pinned") or kf.get("derived"):
                 continue
             self.check_stop()
             self.state(stage="review", message=f"reviewing keyframe {shot.id}")
@@ -872,7 +1193,9 @@ class Runner:
             for i, f in enumerate(kf.get("candidates") or [kf["file"]]):
                 try:
                     rv = review_keyframe(llm, image=self.p.dir / f, refs=ref_files, prompt=kf.get("prompt", ""),
-                                         style=plan.style, log=self.log)
+                                         style=plan.style, log=self.log, contact=is_contact(shot),
+                                         blocking="; ".join(f"{plan.character(b.character).name}: {blocking_text(b)}"
+                                                            for b in shot.blocking if plan.character(b.character)))
                 except LLMRefused as e:
                     self.log(f"review of {shot.id} declined by the model: {e}", "warn")
                     rv = None
@@ -920,43 +1243,108 @@ class Runner:
         sp = specs(d, plan, self.settings, self.p.dir, self.task.once)
         missing = [s for s in sp["keyframes"].values() if not s["current"]]
         todo = [s for s in sp["clips"].values() if not s["current"]]
+        angles = [s for s in sp["reangles"].values() if not s["current"]]
         if missing and any(c["first"] or c["last"] for c in todo):
             raise RuntimeError(f"keyframes are missing for {', '.join(m['shot'] for m in missing[:5])}")
-        if not todo:
+        if not todo and not angles:
             return
         self.state(stage="clips", message=f"{len(todo)} clips to render")
-        self._gpu(lambda: self._make_clips(todo))
+        self._gpu(lambda: self._make_clips(plan, len(todo) + len(angles)))
 
-    def _make_clips(self, todo: list[dict]) -> None:
-        sub = f"moviemaker/{self.p.id}"
+    def _make_clips(self, plan: Plan, total: int) -> None:
+        """Render what is stale, in film order. With one keyframe per scene a clip depends on the one before it
+        (its tail or last frame), so the specs are worked out again after every job."""
         timeout = float(self.settings["connections"].get("clip_timeout_s", 7200))
-        for n, s in enumerate(todo):
+        tried: set[str] = set()
+        n = 0
+        while True:
             self.check_stop()
-            self.state(stage="clips", progress={"done": n, "total": len(todo)})
             d = self.data()
-            kf = lambda sid: self.p.dir / d["shots"][sid]["keyframe"]["file"]  # noqa: E731
-            first = kf(s["first"]) if s["first"] else None
-            last = kf(s["last"]) if s["last"] else None
-            refs = [self.p.dir / d["refs"][k]["file"] for k, _ in s["refs"] if k in d["refs"]]
-            self._set_job(kind="clip", target=s["key"], label=f"clip {s['shot']} ({s['mode']}, "
-                          f"{s['frames']} frames)", **{"pass": "pass 1"})
-            out = self.p.dir / "clips" / f"{s['shot']}-{s['sig'][:8]}.mp4"
-            path, _ = clip_job(self.comfy, mode=s["mode"], prompt=s["prompt"], frames=s["frames"], size=s["size"],
-                               first=first, last=last, refs=refs, p1=s["p1"], p2=s["p2"], render=d["render"],
-                               seed=s["seed"], seed2=s["seed2"], previews=d.get("previews"), out=out,
-                               label=self.job["label"], on_event=self._on_comfy, check_graph=self._check_graph,
-                               subfolder=sub, timeout=timeout)
-            still = poster(path, path.with_suffix(".jpg"))
-            pinned = s["key"] in self.task.pin
-
-            def fn(d, s=s, path=path, still=still, pinned=pinned):
-                d["shots"].setdefault(s["shot"], {})["clip"] = {
-                    "file": self.p.rel(path), "poster": self.p.rel(still) if still else "", "sig": s["sig"],
-                    "hard": s["hard"], "pinned": pinned, "user": False, "mode": s["mode"], "t": time.time()}
-            self.p.update(fn)
-            self.emit("asset", {"target": s["key"], "file": self.p.rel(path)})
-            self.log(f"rendered clip {s['shot']}")
+            sp = specs(d, plan, self.settings, self.p.dir, self.task.once)
+            nxt = None
+            for _, shot in plan.shots():
+                ra = sp["reangles"].get(shot.id)
+                if ra and not ra["current"]:
+                    nxt = ("reangle", ra)
+                    break
+                if not sp["clips"][shot.id]["current"]:
+                    nxt = ("clip", sp["clips"][shot.id])
+                    break
+            if nxt is None:
+                break
+            kind, s = nxt
+            if s["key"] + kind in tried:
+                raise RuntimeError(f"{s['key']} is still out of date after it was made; stopping to avoid a loop")
+            tried.add(s["key"] + kind)
+            self.state(stage="clips", progress={"done": min(n, total), "total": max(total, n + 1)})
+            if kind == "reangle":
+                self._make_reangle(s, d)
+            else:
+                self._make_clip(s, d, timeout)
+            n += 1
         self.state(progress=None)
+
+    def _make_reangle(self, s: dict, d: dict) -> None:
+        src = (d["shots"].get(s["source"]) or {}).get("clip", {}).get("last", {}).get("file")
+        if not src:
+            raise RuntimeError(f"shot {s['source']} has no saved last frame to re-angle (render it again)")
+        self._set_job(kind="keyframe", target=s["key"], label=f"new camera angle for {s['shot']}")
+        out = self.p.dir / "keyframes" / f"{s['shot']}-{s['sig'][:8]}.png"
+        image_job(self.comfy, models=s["models"], prompt=s["prompt"], negative=s["negative"],
+                  refs=[self.p.dir / src], size=s["size"], steps=s["q"][0], cfg=s["q"][1], sampler=s["q"][2],
+                  scheduler=s["q"][3], seed=s["seed"], ref_resolution=s["q"][4], extra_loras=s["extra_loras"],
+                  out=out, label=self.job["label"], on_event=self._on_comfy, check_graph=self._check_graph,
+                  subfolder=f"moviemaker/{self.p.id}")
+        pinned = s["key"] in self.task.pin
+
+        def fn(d, s=s, out=out, pinned=pinned):
+            d["shots"].setdefault(s["shot"], {})["keyframe"] = {
+                "file": self.p.rel(out), "candidates": [self.p.rel(out)], "sig": s["sig"], "hard": s["hard"],
+                "pinned": pinned, "user": False, "review": None, "prompt": s["prompt"], "derived": "reangle",
+                "t": time.time()}
+        self.p.update(fn)
+        self.emit("asset", {"target": s["key"], "file": self.p.rel(out)})
+        self.log(f"made the new camera angle of {s['shot']}")
+
+    def _tail_entries(self, path: Path, d: dict) -> dict:
+        """What the next shot of the scene continues from: the clip's last frames (and sound) and its last frame."""
+        if d["render"].get("keyframe_mode", "shot") != "scene":
+            return {}
+        overlap = int(d["render"].get("chain_overlap_frames", 22))
+        tail = asm.extract_tail(path, overlap, path.with_name(path.stem + "-tail"))
+        last = asm.extract_frame(path, asm.probe(path)["frames"] - 1, path.with_name(path.stem + "-last.png"))
+        return {"tail": {"file": self.p.rel(tail), "hash": asm.tail_hash(path, overlap)},
+                "last": {"file": self.p.rel(last), "hash": file_hash(last)}}
+
+    def _make_clip(self, s: dict, d: dict, timeout: float) -> None:
+        sub = f"moviemaker/{self.p.id}"
+        kf = lambda sid: self.p.dir / d["shots"][sid]["keyframe"]["file"]  # noqa: E731
+        first = kf(s["first"]) if s["first"] else None
+        last = kf(s["last"]) if s["last"] else None
+        refs = [self.p.dir / d["refs"][k]["file"] for k, _ in s["refs"] if k in d["refs"]]
+        tail = None
+        if s.get("tail_of"):
+            tail = self.p.dir / d["shots"][s["tail_of"]]["clip"]["tail"]["file"]
+        self._set_job(kind="clip", target=s["key"], label=f"clip {s['shot']} ({s['mode']}, "
+                      f"{s['frames']} frames)", **{"pass": "pass 1"})
+        out = self.p.dir / "clips" / f"{s['shot']}-{s['sig'][:8]}.mp4"
+        path, _ = clip_job(self.comfy, mode=s["mode"], prompt=s["prompt"], frames=s["frames"], size=s["size"],
+                           first=first, last=last, refs=refs, p1=s["p1"], p2=s["p2"], render=d["render"],
+                           seed=s["seed"], seed2=s["seed2"], previews=d.get("previews"), out=out,
+                           label=self.job["label"], on_event=self._on_comfy, check_graph=self._check_graph,
+                           subfolder=sub, timeout=timeout, tail=tail)
+        still = poster(path, path.with_suffix(".jpg"))
+        extra = self._tail_entries(path, d)
+        pinned = s["key"] in self.task.pin
+
+        def fn(d, s=s, path=path, still=still, pinned=pinned, extra=extra):
+            d["shots"].setdefault(s["shot"], {})["clip"] = {
+                "file": self.p.rel(path), "poster": self.p.rel(still) if still else "", "sig": s["sig"],
+                "hard": s["hard"], "pinned": pinned, "user": False, "mode": s["mode"], "t": time.time(),
+                "trim_first": s.get("trim_first", 0), **extra}
+        self.p.update(fn)
+        self.emit("asset", {"target": s["key"], "file": self.p.rel(path)})
+        self.log(f"rendered clip {s['shot']}")
 
     # ------------------------------------------------------------------------------------------ fixes
     def _fixes(self, plan: Plan) -> None:
@@ -1005,9 +1393,11 @@ class Runner:
                                       check_graph=self._check_graph, subfolder=sub,
                                       timeout=float(self.settings["connections"].get("clip_timeout_s", 7200)))
             still = poster(out, out.with_suffix(".jpg"))
+            extra = self._tail_entries(out, d)           # a patch that changes the last frames redoes what follows
 
-            def fn(x, f=f, out=out, still=still, info=info, src=src):
+            def fn(x, f=f, out=out, still=still, info=info, src=src, extra=extra):
                 c = x["shots"][f["shot_id"]]["clip"]
+                c.update(extra)
                 c.setdefault("history", []).append(c["file"])
                 # not pinned: the patched file keeps the clip's signature, so editing the shot later renders it
                 # fresh (the patches belong to that render)
@@ -1176,7 +1566,8 @@ class Runner:
         clips = []
         for scene, shot in plan.shots():
             c = d["shots"][shot.id]["clip"]
-            clips.append((self.p.dir / c["file"], c.get("mode") == "fl2va", scene.id, shot.id))
+            clips.append((self.p.dir / c["file"], c.get("mode") == "fl2va", scene.id, shot.id,
+                          int(c.get("trim_first", 0))))
         title = SR.film_title(d, plan)        # an episode: '<Series> – E01 – <Episode>'
         out = unique_path(self.p.dir, film_filename(title), ".mp4")
         spec = sound.effective(d)
@@ -1328,7 +1719,8 @@ def propose(project: Project, instruction: str, settings: dict, log: Callable[[s
             return [f"an operation refers to something that does not exist: {e}"]
         return plan_problems(new, d["render"])
 
-    adult = rating.rate(plan, project.story(), d.get("notes", ""))[0] == "adult"
+    adult = rating.rate(plan, project.story(), Runner._notes(d))[0] == "adult"
     extra = G.block(G.used_ids(d, plan), "chat", adult)
-    out = director(llm, plan.model_dump(mode="json"), instruction, log, check, extra=extra)
+    out = director(llm, plan.model_dump(mode="json"), instruction, log, check, extra=extra,
+                   history=project.chat_load()[-6:])
     return {"summary": out.summary, "ops": [o.model_dump() for o in out.ops]}

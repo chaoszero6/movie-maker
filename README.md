@@ -56,16 +56,27 @@ whole story:
 ## Pipeline
 
 1. **Story**: a hint (under `hint_words` words) is expanded into a story.
-2. **Plan**: the cast (each with an age), locations, style, scenes and shots, checked by rules (H3's 5+17n frame grid,
+2. **Plan**: the cast (each with an age, height, build and voice), locations, style, scenes and shots, checked by rules (H3's 5+17n frame grid,
    ids, at most 16 references per keyframe, continuity only inside a scene). In an episode, the series' characters,
-   places and style are kept as the series has them.
+   places and style are kept as the series has them. Every shot also lists *blocking* (where each person is, what they
+   hold, who they touch) that starts from where the previous shot ended, and the cast goes into every keyframe and
+   video prompt, so heights, seats and held things carry from shot to shot. Warnings flag a prop that vanishes or two
+   people who swap sides. A *pace* setting (slow, normal, fast) shapes dialogue and action per shot; new series
+   default to slow.
 3. **Rating** from the cast: *all-ages* unless every character is 18 or over. All-ages films get a content check on
    every prompt and may only use LoRAs rated all-ages. A minor in sexual content is refused, and the refusal sticks.
 4. **References**: character sheets and location plates (Qwen 2.1).
-5. **Keyframes**: one start frame per shot from the references (Qwen 2.1 with `<imageN>` references). An optional
-   vision LLM reviews each one and redoes the failures.
-6. **Clips**: H3 per shot. In hybrid mode a shot is i2va from its keyframe, or fl2va into the next shot's keyframe
-   when it is marked continuous. Pass 2 (latent upscale + turbo refine) is optional.
+5. **Keyframes**: with *one keyframe per scene* (the default for new films) Qwen paints only the first frame of each
+   scene, from the references (`<imageN>`), plus any shot the plan marks as a new keyframe. With *one per shot* every
+   shot gets one. Shots where people touch get extra care against fused bodies (real CFG, more steps, no turbo,
+   several candidates, a stronger negative prompt, and a reviewer check that counts heads and limbs). You can upload
+   a pose picture for a shot. An optional vision LLM reviews each keyframe and redoes the failures.
+6. **Clips**: H3 per shot. Each shot of a scene says how it starts: `continue` (the clip begins from the previous
+   clip's last 22 frames and their sound, through H3's guide input; the overlap is trimmed from the film; character
+   sheets are added only for people new to the shot), `cut` (the previous clip's last frame is re-shot from a new
+   camera angle by the Qwen multi-angle LoRA, then animated) or `keyframe`. Redoing one clip redoes the ones that
+   continue from it, and the dashboard says so first. With one keyframe per shot the old hybrid applies: i2va, or
+   fl2va into the next shot's keyframe when marked continuous. Pass 2 (latent upscale + turbo refine) is optional.
 7. **Review fixes**: patches and trims from the review editor (below).
 8. **Sound** (only when the film has sound layers): each clip's voices are separated from its other sounds
    (MelBandRoFormer), narration is spoken by OmniVoice (a designed voice, a copied voice, or a library voice),
@@ -114,12 +125,31 @@ will be redone before you apply a change.
   Only stale sounds are made again. A sound engine is used only when its model files are already on disk:
   nothing is downloaded.
 
+## Edit pictures (Project → Images → ✎ Edit)
+
+Any keyframe, character sheet or location plate can be changed without redoing it all:
+- **Paint & change:** paint the area, say what it should become ("remove the extra limb", "turn her head slightly
+  left", "she smiles"). Only the painted area is redrawn; the rest of the picture is copied back unchanged. Pick
+  who is in the area and their sheet goes along, so the face stays theirs. Presets, strength, edge softness,
+  undo, and the keys `[` `]` (size), `E` (eraser), `Ctrl+Z`.
+- **Whole picture**, **Camera angle** (wider, closer, lower, higher, from the side, over the shoulder; Qwen
+  multi-angle LoRA) and **Zoom out / in**.
+- Every edit is a new candidate next to the old one: click the old thumbnail to undo. Clips that used the picture
+  are redone on resume.
+
+## Pose library (Guides page → Poses)
+
+16 named arrangements of two people (hug, kiss, cuddle; adult positions only in adult films), drawn once as grey
+mannequins and shared by all films. The planner names one in a shot's `pose_id`; Qwen arranges the people as posed
+while faces, bodies and clothes come from their own pictures. Edit the wording, or use your own picture.
+
 ## Guides (Guides page)
 
 Markdown files of instructions for the writer (`data/guides/`): title, description (when to use it), rating,
 the steps it applies to (story, plan, shots, director chat, review fixes) and tags. A film uses a guide for the
 whole film, or puts it in its scene pool, and the planner assigns it to the scenes it fits; the plan editor
-shows each scene's guides. Import as many `.md` files as you like (drag and drop works). Adult guides are used
+shows each scene's guides. A guide can list suggested screen times (`durations:` in its front matter, or a table
+in its body) that the planner uses to size shots. The director chat keeps its history with the project. Import as many `.md` files as you like (drag and drop works). Adult guides are used
 only when every character is 18 or older with a stated age. Archiving moves a guide to `data/guides/archive/`.
 
 ## Dashboard
@@ -146,6 +176,13 @@ only when every character is 18 or older with a stated age. Archiving moves a gu
 
 Settings are saved to `data/settings.json` (mode 0600). API keys never go back to the browser in full. The
 dashboard listens on 127.0.0.1, and needs a token before it can listen anywhere else.
+
+## Delete a project
+
+Project → Settings → **Delete project…** (a series: Defaults tab) removes the whole project folder from the disk: story,
+plan, pictures, clips and films. You type the project id to confirm. It can't be undone, a running or queued
+project must be cancelled first, and a series is deleted only together with its episodes. Deletions are listed in
+`data/deleted_projects.jsonl`.
 
 ## Progress and safety
 

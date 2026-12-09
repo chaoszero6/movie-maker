@@ -23,10 +23,50 @@ def clip_mode(plan: Plan, scene: Scene, shot: Shot, policy: str) -> str:
     return mode
 
 
+def shot_start(scene: Scene, shot: Shot, keyframe_mode: str) -> str:
+    """How a shot begins: 'keyframe' (a painted first frame), 'continue' (from the previous clip's last frames) or
+    'cut' (a new camera angle on the previous clip's last frame). With a keyframe for every shot, always 'keyframe';
+    the first shot of a scene is always a keyframe."""
+    if keyframe_mode != "scene" or scene.shots[0].id == shot.id:
+        return "keyframe"
+    return shot.start
+
+
 def next_shot(plan: Plan, shot: Shot) -> Shot | None:
     shots = [s for _, s in plan.shots()]
     i = shots.index(shot)
     return shots[i + 1] if i + 1 < len(shots) else None
+
+
+def video_cast_prompt(plan: Plan, shot: Shot, rev: int = 2) -> str:
+    """Who is in the shot (with a stable speaker id per person, in cast order) and where each starts, so the video
+    model keeps ages, heights, voices, seats and held things from shot to shot."""
+    from .keyframes import _attire, blocking_text
+    ids = [c.id for c in plan.characters]
+    people = []
+    for cid in shot.characters:
+        c = plan.character(cid)
+        if not c:
+            continue
+        bits = ", ".join(x for x in (f"{c.age}-year-old" if c.age is not None else "",
+                                     f"{c.height_cm} cm" if c.height_cm else "", c.body) if x)
+        voice = f"; voice: {c.voice}" if c.voice else ""
+        people.append(f"{c.name} (S{ids.index(cid) + 1}){f', {bits}' if bits else ''}{voice}")
+    if not people:
+        return ""
+    lines = ["Cast: " + ". ".join(people) + "."]
+    starts = []
+    for b in shot.blocking:
+        c = plan.character(b.character)
+        if not c:
+            continue
+        worn = _attire(c, b, rev)
+        text = ", ".join(x for x in (blocking_text(b), f"wearing {worn}" if worn else "") if x)
+        if text:
+            starts.append(f"{c.name} {text}")
+    if starts:
+        lines.append("At the start: " + "; ".join(starts) + ".")
+    return "\n".join(lines)
 
 
 def ref2va_prompt(labels: list[str], text: str) -> str:
@@ -37,14 +77,17 @@ def ref2va_prompt(labels: list[str], text: str) -> str:
 def clip_job(comfy: Comfy, *, mode: str, prompt: str, frames: int, size: tuple[int, int], first: Path | None,
              last: Path | None, refs: list[Path], p1: dict, p2: dict, render: dict, seed: int, seed2: int,
              previews: dict | None, out: Path, label: str, on_event: Callable[[str, dict], None],
-             check_graph: Callable[[dict], list[str]], subfolder: str, timeout: float = 7200
-             ) -> tuple[Path, dict]:
+             check_graph: Callable[[dict], list[str]], subfolder: str, timeout: float = 7200,
+             tail: Path | None = None) -> tuple[Path, dict]:
     up_first = comfy.upload_image(first, subfolder) if first else None
+    # LoadVideo only lists files in the input folder's root, so a tail clip is uploaded there (content-addressed)
+    up_tail = comfy.upload_image(tail, "" if str(tail).lower().endswith(".mp4") else subfolder) if tail else None
     up_last = comfy.upload_image(last, subfolder) if last else None
     up_refs = [comfy.upload_image(p, subfolder) for p in refs]
     graph, save, labels = workflows.h3(mode=mode, prompt=prompt, frames=frames, width=size[0], height=size[1],
                                        first=up_first, last=up_last, refs=up_refs, p1=p1, p2=p2, render=render,
-                                       seed=seed, seed2=seed2, previews=previews, prefix=f"{subfolder}/clip")
+                                       seed=seed, seed2=seed2, previews=previews, prefix=f"{subfolder}/clip",
+                                       tail=up_tail)
     problems = check_graph(graph)
     if problems:
         raise GraphRefused(f"{label}: " + "; ".join(problems))

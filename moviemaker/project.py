@@ -147,6 +147,22 @@ class Project:
             f.write(json.dumps(ev, ensure_ascii=False) + "\n")
         return ev
 
+    def chat_load(self) -> list[dict]:
+        """The director chat history (chat.json)."""
+        p = self.dir / "chat.json"
+        if not p.is_file():
+            return []
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            return []
+
+    def chat_save(self, items: list[dict]) -> None:
+        with self.lock:
+            tmp = self.dir / "chat.json.part"
+            tmp.write_text(json.dumps(items, indent=1, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, self.dir / "chat.json")
+
     def events(self, limit: int = 300) -> list[dict]:
         p = self.dir / "events.jsonl"
         if not p.is_file():

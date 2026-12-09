@@ -93,3 +93,17 @@ def test_api(lib, tmp_path, monkeypatch):
     pid = c.post("/api/projects", json={"input_kind": "hint", "text": "a hint", "start": False,
                                         "guides": {"film": [g["id"], "nope"], "pool": [out[0]["id"]], "pool_all": False}}).json()["id"]
     assert c.get(f"/api/projects/{pid}").json()["guides"] == {"film": [g["id"]], "pool": [out[0]["id"]], "pool_all": False}
+
+
+def test_durations_front_matter_and_table(lib):
+    g = lib.import_text("d.md", "---\ntitle: D\ndescription: x\ndurations: Kissing, licking 4-7; Edging 6-10\n---\n\nbody")
+    assert g["durations"] == [{"label": "Kissing, licking", "min_s": 4.0, "max_s": 7.0},
+                              {"label": "Edging", "min_s": 6.0, "max_s": 10.0}]
+    t = lib.import_text("t.md", "# T\n\n| # | Technique | Suggested duration |\n|---|---|---|\n| 1 | Oral | 5–9 s |\n")
+    assert t["durations"] == [{"label": "Oral", "min_s": 5.0, "max_s": 9.0}]
+    # round trip through save keeps them, bad rows are dropped
+    s = lib.save(g["id"], {"title": "D", "durations": [{"label": "A", "min_s": 3, "max_s": 5},
+                                                        {"label": "bad", "min_s": 9, "max_s": 2}]}, "body")
+    assert s["durations"] == [{"label": "A", "min_s": 3.0, "max_s": 5.0}]
+    assert "suggested screen times: A 3–5 s" in lib.catalogue([s], True)
+    assert "Suggested screen times: A 3–5 s" in lib.block([s["id"]], "plan", True)

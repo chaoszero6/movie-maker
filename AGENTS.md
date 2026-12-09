@@ -9,7 +9,8 @@ Input: a story or a hint. Output: `projects/<id>/<Film Title>.mp4`.
    prompts, images, guides and LoRA choices. It includes characters who are *described* or *drawn* as minors, whatever age is
    written down. The code checks for it (`moviemaker/rating.py`): such a project goes to `refused`, and the refusal
    sticks. Never get around a refusal by changing an age or a word. Tell the user why it was refused.
-2. **Never delete without asking.** Ask the user first before any `rm`, removed upload or overwritten file. A project
+2. **Never delete without asking.** (`POST /api/projects/<id>/delete {"confirm": "<id>"}` removes a whole project
+   folder for good; call it only when the user asks you to delete that project.) Ask the user first before any `rm`, removed upload or overwritten file. A project
    folder holds every clip and film. Nothing in it can be recovered.
 3. **Protect the machine.** Check `df -h /` and `MemAvailable` in `/proc/meminfo` before GPU work. Never queue a
    ComfyUI node that would download a model that isn't already on disk. Run one heavy job at a time.
@@ -57,12 +58,27 @@ curl -s -X POST 127.0.0.1:8620/api/projects -H 'Content-Type: application/json' 
 - `input_kind`: `"hint"` is expanded into a story. `"story"` is used as written. If you leave it out, the API
   treats the text as a story.
 - `title`: leave it empty and the LLM names the film.
+- `must_include`: a list of short lines (≤20), each shown as its own scene or beat, in order, with the screen time it names
+  ("a long slow kiss, about 10 s"). It goes to the story and plan steps and the bible is rejected until every line is covered.
+  Send it on create or `PATCH`, then `replan`. Use it when a hint is short and specific acts must appear.
 - `notes` are directing notes. The writer and planner follow them in every scene. Put the language, setting,
   tone and anything to avoid here.
 - `run_mode`: `autonomous`, `pause_after_keyframes` or `pause_after_plan_and_keyframes`. An agent should use
   `pause_after_keyframes` (the default): you see the keyframes before the expensive video render.
 - Optional: `guides` `{"film": [ids], "pool": [ids], "pool_all": false}`, `sound`, `models`, `llm`
   `{"planner": "<profile>"}`, `agent`.
+- Render keys for story and shots (all in `render`; a project made before they existed keeps its old behaviour):
+  - `pace`: `slow` | `normal` | `fast`: how much dialogue and action a shot gets. Applies to the next plan (`replan`).
+    A new series defaults to `slow`.
+  - `keyframe_mode`: `scene` (one Qwen keyframe per scene; later shots chain from the previous clip) | `shot`.
+    With `scene`: `chain_overlap_frames` (22, or 1 for a still), `chain_refs` (`entering` | `all`), `reangle_steps`,
+    `reangle_cfg` (the Qwen multi-angle LoRA that makes `cut` shots).
+  - `prompt_rev`: `2` puts age, height, body, voice and blocking into every prompt; `3` also each person's wardrobe;
+    absent or `1` keeps the old text. A shot's `blocking[].attire` (what each person wears at the start of that shot:
+    "blouse only, dupatta gone", "nude") replaces the usual wardrobe and the "keep the outfit" rule in the keyframe and
+    video prompts, so undressing is tracked shot by shot; it changes only through an action in a `video_prompt`.
+  - `contact_boost`, `contact_cfg`, `contact_steps`, `contact_candidates`, `contact_negative`: extra care for shots
+    where people touch.
 
 **CLI (only when the server is down):**
 ```bash
@@ -165,6 +181,10 @@ Files: `GET /api/projects/<id>/file?path=keyframes/...`, or read `projects/<id>/
   - Check `rating` and `rating_reasons`. A film is `adult` only when every character is 18 or over with a stated
     age and no text mentions a child. Anything else is `all_ages`. All-ages films get a content check on every
     prompt, and may only use LoRAs rated all-ages.
+- **Continuity**: `GET /api/projects/<id>` returns `continuity_warnings` (a held thing that vanishes, people who swap
+  sides). Fix them in the plan (`blocking`, `video_prompt`) before approving. In `keyframe_mode: scene` check each
+  shot's `start` (`keyframe` | `continue` | `cut`) and, for `cut`, `camera` (`view`, `elevation`, `distance` from the
+  Qwen multi-angle LoRA's words); the first shot of a scene is always `keyframe`.
 - **Keyframes** (`projects/<id>/keyframes/`): open the images (your Read tool shows them). Look for the right
   people in the right place, nobody duplicated, no broken hands or faces, and no text in the picture. If a vision
   reviewer is set up (`agent.review_keyframes`, `max_redo`), it has already redone the clear failures.
@@ -182,10 +202,21 @@ An edit marks stale only what depends on it. Nothing else is rendered again.
 | one bad keyframe | `POST .../shots/<sid>/keyframe/regenerate {"prompt": "new keyframe_prompt (optional)", "new_seed": true}` |
 | pick another keyframe candidate | `POST .../shots/<sid>/keyframe/pick {"index": 1}` |
 | keep a keyframe | `POST .../shots/<sid>/keyframe/approve {"pinned": true}` |
+| people touch and the bodies fuse or lose limbs | write each person's `blocking` (posture, each limb, `contact` limb by limb) and use the *Intimate positions for keyframes* guide; `POST .../shots/<sid>/pose/upload` (multipart) adds a pose picture, `POST .../pose/remove` stops using it (the file stays); then `keyframe/regenerate` |
+| part of a picture is wrong, or should change (extra limb, turned head, new expression, clothing) | `POST .../images/edit` (multipart): `target` (`keyframe:<sid>`, `character:<id>`, `location:<id>`), `kind` `inpaint` (a PNG `mask`, white = change, or `whole=true`, plus `prompt`; optional `character` id so the face stays theirs; `strength` 0.2–1, `grow`, `feather`) \| `zoom_out` / `zoom_in` (`zoom` 1.1–2) \| `camera` (`view`, `elevation`, `distance`, the QMA words). The result is a new pinned candidate; the old one stays. Undo: `keyframe/pick` or `refs/<key>/pick {"index"}`. Its clips go stale. |
+| two touching bodies keep failing | name a pose from the pose library in the shot's `pose_id` (`GET /api/poses`; pictures are grey mannequins made once and shared; `adult` poses only in adult films). `PUT /api/poses/<id>`, `POST /api/poses/<id>/upload` change them. |
 | a character sheet or a location plate | `POST .../refs/<key>/regenerate`. `key` is `character:<id>` or `location:<id>`, as in `project.refs`. |
 | one bad clip | `POST .../shots/<sid>/clip/rerender {"new_seed": true}` |
 | render options, title or notes | `PATCH /api/projects/<id> {"render": {...}, "title": "...", "notes": "..."}` |
 | a few seconds of the finished film | the review loop below |
+
+**Director chat history.** `GET /api/projects/<id>/chat` lists the saved messages (`pending`, `applied`, `discarded`,
+`outdated`). `chat` returns the new item with its `id`; `chat_apply {"id"}` applies it (409 when the plan changed
+since: ask again), `chat_discard {"id"}`, `chat_clear` moves `chat.json` aside (nothing is deleted).
+
+**Chains.** In `keyframe_mode: scene`, clips are rendered in film order and a clip depends on the one before it
+(its saved tail, or last frame). `POST .../impact` lists `reangles` and `chain_cascade`: clips that are stale only
+because an earlier clip of the scene is. A review patch that leaves the last frames alone does not cascade.
 
 **Review loop (after the film exists).** It fixes stretches of the timeline without rendering the rest again.
 1. `POST .../review/comments {"start": 12.4, "end": 14.0, "text": "his hand melts into the cup",
@@ -199,6 +230,8 @@ An edit marks stale only what depends on it. Nothing else is rendered again.
 
 ## 6. Writing material that renders well
 
+- Fill in every character's `height_cm`, `body` and `voice`, and each shot's `blocking` (who is where, what each hand
+  holds, who touches whom), starting from where the previous shot ended.
 - Write visual prose: actions, places, faces, light, weather. Put spoken lines in quotes and name the speaker.
   Give every character a name and an age.
 - MiniMax H3 animates one or two actions per 5 s shot, with one camera move. Don't cut to another place inside a
@@ -209,7 +242,9 @@ An edit marks stale only what depends on it. Nothing else is rendered again.
   - continuity only inside a scene;
   - ids in lowercase (`maya`, `s01`).
 - The full shot-writing guide the planner uses is `prompts/shot_prompt_guide.md`.
-- **Guides** (`data/guides/*.md`, with front matter `title / description / rating / stages / tags`) steer the
+- **Guides** (`data/guides/*.md`, with front matter `title / description / rating / stages / tags` and optionally
+  `durations: Label 4-7; Label 5-9` or a `| # | Label | 4–7 s |` table in the body: suggested screen seconds the
+  planner sizes shots to) steer the
   writer. `GET /api/guides` lists them. Use an existing guide that fits before you write a new one. An adult guide
   is refused unless every character is an adult with a stated age.
 

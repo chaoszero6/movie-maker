@@ -157,6 +157,7 @@ DEFAULT_ALL_AGES_LORAS = (
     "minimax/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
     "Kijai__MiniMax-H3_comfy__minimax_h3_fl2v_lightx2v_turbo_4step_v1.0_768p_resized_avg_rank_33_bf16.safetensors",
     "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors",
+    "qwen-image-2.1/qwen-image-2.1-qma-camera-angles.safetensors",
 )
 
 

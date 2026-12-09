@@ -22,6 +22,15 @@ SETTINGS_FILE = DATA / "settings.json"
 STAGES = ("character", "location", "keyframe", "video_pass1", "video_pass2")
 IMAGE_STAGES = ("character", "location", "keyframe")
 RUN_MODES = ("autonomous", "pause_after_keyframes", "pause_after_plan_and_keyframes")
+PACES = {
+    "slow": {"wps": 2.0, "text": "Slow pace: one clear action per shot, room for pauses, glances and reactions; at most "
+             "one short line of dialogue per shot; establishing and reaction shots are welcome; prefer the longer "
+             "shot lengths."},
+    "normal": {"wps": 2.5, "text": "Normal pace: one or two actions per shot; dialogue lines short enough to be said "
+               "calmly."},
+    "fast": {"wps": 3.0, "text": "Fast pace: two or three quick actions per shot, brisk exchanges, short reaction "
+             "shots, prefer the shorter shot lengths."},
+}
 CLIP_MODES = ("auto", "i2va", "fl2va", "ref2va", "t2va")
 
 _lock = threading.RLock()
@@ -64,6 +73,7 @@ def _num(v, default, cast=float):
 QWEN_UNET = "qwen-image-2.1-UC-int8_convrot.safetensors"
 H3_UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 H3_TURBO = "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
+QWEN_QMA = "qwen-image-2.1/qwen-image-2.1-qma-camera-angles.safetensors"
 QWEN_TURBO = "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors"
 
 
@@ -81,6 +91,13 @@ def default_render() -> dict:
         "seed_mode": "fixed", "base_seed": 1234,
         "target_length_s": 60, "shot_length_s": 5.0, "max_shot_length_s": 10.0,
         "clip_mode": "auto",
+        # one Qwen keyframe per scene: later shots continue from the previous clip (see render.shot_start)
+        "keyframe_mode": "scene",       # scene | shot (shot = a keyframe for every shot, as before)
+        "chain_overlap_frames": 22,     # frames (and their sound) of the previous clip given to the next; 1 = a still
+        "chain_refs": "entering",       # entering = sheets only of people new to the shot | all = the whole cast
+        "reangle_steps": 30, "reangle_cfg": 3.0,   # the camera-angle LoRA for `cut` shots (turbo settings if on)
+        "prompt_rev": 3,                # 2 = cast lines (age, height, body, voice) and blocking in every prompt; 3 = also each person's wardrobe
+        "pace": "normal",               # slow | normal | fast: how much dialogue and action a shot gets
         "keyframe_size": "auto",        # auto (~1 MP, film aspect) | pass1 | final | custom
         "keyframe_width": 1344, "keyframe_height": 768,
         "qwen_steps": 30, "qwen_cfg": 4.0, "qwen_sampler": "euler", "qwen_scheduler": "simple",
@@ -89,6 +106,10 @@ def default_render() -> dict:
         "qwen_negative": "blurry, deformed face, asymmetric eyes, extra fingers, extra limbs, plastic skin, "
                          "low quality, watermark, text, logo, duplicate person",
         "keyframe_candidates": 1,
+        # shots where people touch: bodies fuse unless the model has real CFG, enough steps and several tries
+        "contact_boost": True, "contact_cfg": 3.0, "contact_steps": 20, "contact_candidates": 3,
+        "contact_negative": "fused bodies, merged torsos, conjoined, extra limbs, missing limbs, extra arms, "
+                            "extra legs, extra heads, tangled limbs, limbs without owner",
         "audio": "keep",                # keep | mute | music
         "music_file": "", "music_volume": 0.35,
         "output_resize": "none",        # none | 1080p | 4k
@@ -140,6 +161,7 @@ def default_models(env: dict | None = None) -> dict:
         "video_pass2": {"unet": h3_unet, "upscaler": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
                         "loras": [{"name": H3_TURBO, "strength": 1.0, "enabled": True}]},
         "qwen_turbo_lora": {"name": QWEN_TURBO, "strength": 1.0},
+        "reangle_lora": {"name": QWEN_QMA, "strength": 1.0},   # Qwen Image 2.1 multi-camera-angle LoRA, trigger <qma>
         # sound: voice separation (dialogue-only / effects-only), generated sound effects, narration voices
         "sound": {"separator": "MelBandRoformer_fp16.safetensors",
                   "sfx_model": "mmaudio_large_44k_v2_fp16.safetensors",

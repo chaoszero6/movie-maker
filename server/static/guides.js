@@ -29,6 +29,51 @@ async function importGuides(files) {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------ the pose library
+// Reference pictures of two bodies in a named arrangement. A shot's `pose_id` sends the picture to Qwen so the
+// bodies are arranged right. Pictures are made once, the first time a shot needs them, and shared by all films.
+async function posesPanel() {
+  let data = await API.get("/api/poses");
+  const box = h("div", { class: "poses" });
+  const img = (e) => API.token ? `/api/poses/${e.id}/image?token=${encodeURIComponent(API.token)}&t=${e.sig || 0}` : `/api/poses/${e.id}/image?t=${e.sig || 0}`;
+  function editor(e) {
+    const isNew = !e;
+    const v = e ? JSON.parse(JSON.stringify(e)) : { id: "", title: "", rating: "all_ages", blocking: "", camera: { view: "front view", elevation: "eye-level shot", distance: "medium shot" } };
+    const body = h("div", { class: "col" },
+      isNew ? field("Id (lowercase, dashes)", txt(v.id, (x) => (v.id = x.trim()))) : null,
+      field("Title", txt(v.title, (x) => (v.title = x))),
+      field("Rating", sel([["all_ages", "All ages"], ["adult", "Adult (adult films only)"]], v.rating, (x) => (v.rating = x), e?.rating === "adult" ? { disabled: true } : {})),
+      field("Arrangement", area(v.blocking, (x) => (v.blocking = x), { rows: 6 }), "torso direction, each limb, where they touch; both people complete and separate"),
+      h("div", { class: "grid g3" }, field("View", sel(data.views, v.camera.view, (x) => (v.camera.view = x))), field("Height", sel(data.elevations, v.camera.elevation, (x) => (v.camera.elevation = x))), field("Distance", sel(data.distances, v.camera.distance, (x) => (v.camera.distance = x)))),
+      e ? h("p", { class: "muted small" }, "Changing the arrangement or camera puts the old picture aside; a new one is made the next time a shot uses this pose.") : null);
+    modal(isNew ? "New pose" : `Edit pose: ${e.title}`, body, [["Save", async () => {
+      await act(() => (isNew ? API.post("/api/poses", v) : API.put(`/api/poses/${e.id}`, v)), "Saved"); await refresh();
+    }, "primary"]], true);
+  }
+  async function refresh() { data = await API.get("/api/poses"); draw(); }
+  let host = "", projects = [];
+  async function drawMissing(redoIds) {
+    if (!projects.length) projects = (await API.get("/api/projects")).filter((p) => p.kind !== "series");
+    const pick = sel(projects.map((p) => [p.id, p.title || p.id]), host || projects[0]?.id, (v) => (host = v));
+    modal(redoIds ? (redoIds.length ? `Draw ${redoIds.length} pose picture(s) again` : "Draw all pose pictures again") : "Draw the missing pose pictures", h("div", { class: "col" },
+      h("p", { class: "muted" }, "Pictures are drawn with the image models of a project (its film is not changed). Use an adult project to draw the adult poses too (they use the adult Qwen LoRA). Each picture is checked by the vision reviewer and drawn again (up to 3 tries) if it has extra limbs or a third figure. The old picture is kept aside. Only one job runs at a time: this waits if a project is rendering."), field("Use the models of", pick)),
+      [["Draw", async () => { host = pick.value; const r = await act(() => API.post("/api/poses/make", redoIds ? { project: host, ids: redoIds.length ? redoIds : undefined, redo: true } : { project: host }), "Queued"); if (!r.ids.length) toast("Every pose already has a picture", "ok"); }, "primary"]]);
+  }
+  function draw() {
+    box.replaceChildren(h("div", { class: "page-head", style: { marginTop: "26px" } }, h("h2", {}, "Poses"), h("span", { class: "muted small" }, `${data.poses.length} in the library`), h("div", { class: "grow" }),
+      h("button", { onclick: () => drawMissing() }, "Draw missing pictures"), h("button", { onclick: () => drawMissing([]) }, "Redraw all"), h("button", { onclick: () => editor(null) }, "＋ New pose")),
+      h("p", { class: "muted small", style: { marginTop: "-6px" } }, "For shots where two people touch. The planner names a pose in the shot; its picture (grey mannequins, no faces) fixes who is where, while faces, bodies and clothes still come from the characters' own pictures. Pictures are drawn once, the first time a shot needs one. Adult poses are used only in adult films."),
+      h("div", { class: "media-grid" }, data.poses.map((e) => h("div", { class: "media" },
+        h("div", { class: "pic", onclick: () => e.has_image && lightbox(img(e)) }, e.has_image ? h("img", { src: img(e), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
+          h("div", { class: "over" }, h("span", { class: `badge ${e.rating === "adult" ? "warn" : "ok"}` }, e.rating === "adult" ? "adult" : "all ages"), e.review ? h("span", { class: `badge ${e.review.passed ? "ok" : "warn"}`, title: (e.review.problems || []).join("\n") }, `review ${e.review.score}/10`) : null)),
+        h("div", { class: "info" }, h("b", {}, e.title), h("div", { class: "muted small", style: { fontFamily: "monospace" } }, e.id), h("div", { class: "muted clamp" }, e.blocking)),
+        h("div", { class: "actions" }, h("button", { class: "sm", onclick: () => editor(e) }, "Edit"), h("button", { class: "sm", onclick: () => drawMissing([e.id]) }, "↻ Redraw"),
+          h("label", { class: "btn sm" }, "↑ Use my picture", h("input", { type: "file", accept: "image/*", class: "hidden", onchange: async (ev) => { const f = ev.target.files[0]; if (!f) return; await act(() => API.upload(`/api/poses/${e.id}/upload`, f), "Uploaded"); await refresh(); } })))))));
+  }
+  draw();
+  return box;
+}
+
 // ------------------------------------------------------------------------------------------ the Guides page
 window.renderGuides = async function renderGuides(main, gid) {
   let list = await guidesLibrary(true);
@@ -53,6 +98,8 @@ window.renderGuides = async function renderGuides(main, gid) {
         sel([["", "Any rating"], ["all_ages", "All ages"], ["adult", "Adult"]], "", (v) => { ratingFilter = v; drawList(); }),
         sel([["", "Any stage"], ...GUIDE_STAGES], "", (v) => { stageFilter = v; drawList(); })),
       listBox), editor));
+
+  main.append(await posesPanel());
 
   // drop .md files anywhere on the page
   main.addEventListener("dragover", (e) => { e.preventDefault(); main.classList.add("dropping"); });
@@ -79,7 +126,7 @@ window.renderGuides = async function renderGuides(main, gid) {
   else editor.append(h("div", { class: "empty" }, "Pick a guide on the left, write a new one, or drop .md files here."));
 
   function drawEditor(g) {
-    const m = { title: g.title, description: g.description, rating: g.rating, stages: [...g.stages], tags: [...g.tags], body: g.body };
+    const m = { title: g.title, description: g.description, rating: g.rating, stages: [...g.stages], tags: [...g.tags], body: g.body, durations: (g.durations || []).map((d) => ({ ...d })) };
     let dirty = false;
     const status = h("span", { class: "muted small" });
     const mark = () => { dirty = true; status.textContent = "unsaved changes"; };
@@ -91,6 +138,17 @@ window.renderGuides = async function renderGuides(main, gid) {
     const stageChips = h("div", { class: "chips" });
     const drawStages = () => { stageChips.innerHTML = ""; for (const [k, l] of GUIDE_STAGES) stageChips.append(h("span", { class: `chip ${m.stages.includes(k) ? "on" : ""}`, onclick: () => { m.stages = m.stages.includes(k) ? m.stages.filter((x) => x !== k) : [...m.stages, k]; mark(); drawStages(); } }, l)); };
     drawStages();
+    const durBox = h("div", { class: "col" });
+    const drawDur = () => {
+      durBox.innerHTML = "";
+      m.durations.forEach((d, i) => durBox.append(h("div", { class: "row" },
+        txt(d.label, (v) => { d.label = v; mark(); }, { placeholder: "technique or beat" }),
+        num(d.min_s, (v) => { d.min_s = v; mark(); }, { min: 1, step: 0.5, style: { width: "80px" } }), h("span", { class: "muted" }, "–"),
+        num(d.max_s, (v) => { d.max_s = v; mark(); }, { min: 1, step: 0.5, style: { width: "80px" } }), h("span", { class: "muted" }, "s"),
+        h("button", { class: "sm ghost", onclick: () => { m.durations.splice(i, 1); mark(); drawDur(); } }, "✕"))));
+      durBox.append(h("div", {}, h("button", { class: "sm", onclick: () => { m.durations.push({ label: "", min_s: 4, max_s: 7 }); mark(); drawDur(); } }, "＋ Suggested duration")));
+    };
+    drawDur();
     async function save() {
       if (!m.title.trim()) { toast("Give the guide a title", "err"); return; }
       if (!m.stages.length) { toast("Pick at least one stage", "err"); return; }
@@ -110,6 +168,7 @@ window.renderGuides = async function renderGuides(main, gid) {
       h("div", { class: "grid g2" },
         field("Rating", ratingSeg, g.rating_locked ? "its text has sexual words, so it is always adult" : "adult guides are used only with an all-adult cast with stated ages"),
         field("Used while writing", stageChips, "the steps of the film this guide is sent to")),
+      field("Suggested durations (seconds on screen)", durBox, "the planner sizes shots to these; leave empty for none"),
       field("Guide (markdown)", body), count,
       h("div", { class: "row", style: { marginTop: "12px" } }, status, h("div", { class: "grow" }),
         g.id ? h("a", { href: `/api/guides/${g.id}`, download: `${g.id}.md`, onclick: (e) => { e.preventDefault(); const b = new Blob([`# ${m.title}\n\n${m.body}`], { type: "text/markdown" }); const a = h("a", { href: URL.createObjectURL(b), download: `${g.id}.md` }); a.click(); } }, h("button", {}, "↓ Download")) : null,

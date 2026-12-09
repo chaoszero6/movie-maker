@@ -23,3 +23,15 @@ def models():
 @pytest.fixture
 def render():
     return config.default_render()
+
+
+@pytest.fixture(autouse=True)
+def _no_dashboard_token(monkeypatch):
+    """The real data/settings.json may set a dashboard token; API tests must not need it."""
+    real = config.load
+
+    def load(*a, **k):
+        s = real(*a, **k)
+        s["dashboard"]["token"] = ""
+        return s
+    monkeypatch.setattr(config, "load", load)

@@ -129,11 +129,101 @@ def qwen(*, models: dict, prompt: str, negative: str, refs: list[str], width: in
     return g.nodes, save
 
 
+def qwen_edit(*, models: dict, kind: str, source: str, mask: str | None, refs: list[str], prompt: str, negative: str,
+              src_size: tuple[int, int], steps: int, cfg: float, sampler: str, scheduler: str, seed: int,
+              ref_resolution: int, strength: float, grow: int, feather: int, zoom: float, prefix: str,
+              extra_loras: list[dict] | None = None, erase: bool = False) -> tuple[dict, str]:
+    """(graph, save node id): change part of a picture with the Qwen Image 2.1 model already used for keyframes.
+
+    inpaint   the white part of `mask` is redone, the rest of the picture is copied back unchanged
+    zoom_out  the picture is shrunk into the middle and the new border is painted (`zoom` > 1 = how much wider)
+    zoom_in   a centred crop is scaled back up and redrawn at `strength` (same camera, closer)
+    `refs` are LoadImage names for <image2>.. (<image1> is the picture being changed).
+    erase (inpaint only): the painted area is smeared away (shrunk and enlarged = only soft colour is left) in the
+    picture the model sees and starts from, so it cannot copy what was there; needed to remove things."""
+    if kind not in ("inpaint", "zoom_out", "zoom_in"):
+        raise ValueError(f"unknown edit {kind}")
+    sw, sh = src_size
+    w, h = snap32(sw), snap32(sh)
+    g = Graph()
+    unet = g.add("UNETLoader", "Qwen Image 2.1", unet_name=models["unet"], weight_dtype="default")
+    clip = g.add("CLIPLoader", "Text encoder", clip_name=models["clip"], type=models.get("clip_type", "qwen_image"),
+                 device="default")
+    vae = g.add("VAELoader", "VAE", vae_name=models["vae"])
+    model = _lora_chain(g, [unet, 0], list(extra_loras or []) + list(models.get("loras") or []), "image")
+    src = g.add("LoadImage", "Picture to change", image=source)
+    image, m, original = [src, 0], None, None
+    if kind == "inpaint":
+        if not mask:
+            raise ValueError("inpaint needs a mask")
+        lm = g.add("LoadImageMask", "Painted area", image=mask, channel="red")
+        mi = g.add("MaskToImage", "Mask as image", mask=[lm, 0])
+        ms = g.add("ImageScale", "Mask size", image=[mi, 0], upscale_method="bilinear", width=w, height=h,
+                   crop="disabled")
+        m = [g.add("ImageToMask", "Mask", image=[ms, 0], channel="red"), 0]
+        if grow:
+            m = [g.add("GrowMask", "Grow", mask=m, expand=int(grow), tapered_corners=True), 0]
+        if feather:
+            f = int(feather)
+            m = [g.add("FeatherMask", "Feather", mask=m, left=f, top=f, right=f, bottom=f), 0]
+        image = [g.add("ImageScale", "Picture size", image=image, upscale_method="lanczos", width=w, height=h,
+                       crop="disabled"), 0]
+        original = image
+        if erase:
+            small = g.add("ImageScale", "Smear (shrink)", image=image, upscale_method="area", width=max(8, w // 24),
+                          height=max(8, h // 24), crop="disabled")
+            smear = g.add("ImageScale", "Smear (enlarge)", image=[small, 0], upscale_method="bilinear", width=w,
+                          height=h, crop="disabled")
+            image = [g.add("ImageCompositeMasked", "Painted area smeared away", destination=image, source=[smear, 0],
+                           x=0, y=0, resize_source=False, mask=m), 0]
+    elif kind == "zoom_out":
+        px, py = round(sw * (zoom - 1) / 2), round(sh * (zoom - 1) / 2)
+        pad = g.add("ImagePadForOutpaint", "Add border", image=image, left=px, top=py, right=px, bottom=py,
+                    feathering=int(feather))
+        image = [g.add("ImageScale", "Picture size", image=[pad, 0], upscale_method="lanczos", width=w, height=h,
+                       crop="disabled"), 0]
+        mi = g.add("MaskToImage", "Border as image", mask=[pad, 1])
+        ms = g.add("ImageScale", "Border size", image=[mi, 0], upscale_method="bilinear", width=w, height=h,
+                   crop="disabled")
+        m = [g.add("ImageToMask", "Border mask", image=[ms, 0], channel="red"), 0]
+    else:       # zoom_in
+        cw, ch = max(32, round(sw / zoom)), max(32, round(sh / zoom))
+        crop = g.add("ImageCrop", "Closer crop", image=image, width=cw, height=ch, x=(sw - cw) // 2,
+                     y=(sh - ch) // 2)
+        image = [g.add("ImageScale", "Picture size", image=[crop, 0], upscale_method="lanczos", width=w, height=h,
+                       crop="disabled"), 0]
+    enc_inputs = {"clip": [clip, 0], "prompt": prompt, "negative_prompt": negative, "vae": [vae, 0],
+                  "resolution": int(ref_resolution), "images.image_1": image}
+    for i, name in enumerate(refs[:15], 2):
+        enc_inputs[f"images.image_{i}"] = [g.add("LoadImage", f"<image{i}>", image=name), 0]
+    enc = g.add("TextEncodeQwenImage21", "Prompt", **enc_inputs)
+    latent = g.add("VAEEncode", "Picture latent", pixels=image, vae=[vae, 0])
+    lat = [latent, 0]
+    denoise = 1.0 if kind == "zoom_out" else float(strength)
+    if m is not None:
+        model = [g.add("DifferentialDiffusion", "Soft edges", model=model), 0]
+        lat = [g.add("SetLatentNoiseMask", "Only the marked area", samples=lat, mask=m), 0]
+    ks = g.add("KSampler", "Sampler", model=model, seed=int(seed) % (2 ** 63), steps=int(steps), cfg=float(cfg),
+               sampler_name=sampler, scheduler=scheduler, positive=[enc, 0], negative=[enc, 1], latent_image=lat,
+               denoise=denoise)
+    dec = [g.add("VAEDecode", "Decode", samples=[ks, 0], vae=[vae, 0]), 0]
+    if m is not None:      # everything outside the marked area is the original picture again
+        dec = [g.add("ImageCompositeMasked", "Keep the rest", destination=original if kind == "inpaint" else image,
+                     source=dec, x=0, y=0,
+                     resize_source=False, mask=m), 0]
+    save = g.add("SaveImage", "Save", images=dec, filename_prefix=prefix)
+    return g.nodes, save
+
+
 def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: str | None, last: str | None,
        refs: list[str], p1: dict, p2: dict, render: dict, seed: int, seed2: int, previews: dict | None,
-       prefix: str, fps: int = 24) -> tuple[dict, str, dict]:
-    """(graph, save node id, {preview node id: 'pass 1' | 'pass 2'})."""
-    if mode not in ("t2va", "i2va", "fl2va", "ref2va"):
+       prefix: str, fps: int = 24, tail: str | None = None) -> tuple[dict, str, dict]:
+    """(graph, save node id, {preview node id: 'pass 1' | 'pass 2'}).
+
+    mode 'chain' continues the previous clip: `tail` is its last frames (an uploaded .mp4 with its sound, or a
+    still image), pinned at frame 0 of this clip; `refs` are character sheets for people new to the shot.
+    Any mode may also carry `refs` (character sheets) next to its first frame."""
+    if mode not in ("t2va", "i2va", "fl2va", "ref2va", "chain"):
         raise ValueError(f"unknown mode {mode}")
     g = Graph()
     labels: dict[str, str] = {}
@@ -149,8 +239,17 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
 
     img_first = g.add("LoadImage", "First frame", image=first) if mode in ("i2va", "fl2va") else None
     img_last = g.add("LoadImage", "Last frame", image=last) if mode == "fl2va" else None
-    ref_nodes = [g.add("LoadImage", f"Reference picture {i + 1}", image=r) for i, r in enumerate(refs[:9])] \
-        if mode == "ref2va" else []
+    ref_nodes = [g.add("LoadImage", f"Reference picture {i + 1}", image=r) for i, r in enumerate(refs[:9])]
+    tail_images = tail_audio = None
+    if mode == "chain":
+        if not tail:
+            raise ValueError("chain needs the previous clip's tail")
+        if tail.lower().endswith((".mp4", ".webm", ".mov", ".mkv")):
+            lv = g.add("LoadVideo", "Previous clip (last frames)", file=tail)
+            comp = g.add("GetVideoComponents", "Tail frames and sound", video=[lv, 0])
+            tail_images, tail_audio = [comp, 0], [comp, 1]
+        else:
+            tail_images = [g.add("LoadImage", "Previous clip (last frame)", image=tail), 0]
     if mode in ("i2va", "fl2va") and not first:
         raise ValueError(f"{mode} needs a first frame")
     if mode == "fl2va" and not last:
@@ -163,6 +262,12 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
             inputs[f"ref_images.ref_image_{i}"] = [rn, 0]
         enc = g.add("MiniMaxH3ReferenceToVideo", title, **inputs)
         positive = [enc, 0]
+        if tail_images:
+            guide = {"positive": positive, "latent": [enc, 1], "vae": [vae, 0], "audio_vae": [avae, 0],
+                     "image": tail_images, "frame_idx": 0}
+            if tail_audio:
+                guide["audio"] = tail_audio
+            positive = [g.add("MiniMaxH3AddGuide", f"Continue from the previous clip ({title})", **guide), 0]
         if img_first:
             positive = [g.add("MiniMaxH3AddGuide", f"Pin first frame ({title})", positive=positive,
                               latent=[enc, 1], vae=[vae, 0], audio_vae=[avae, 0], image=[img_first, 0],

@@ -257,3 +257,12 @@ input[type=range] { accent-color: var(--accent); width: 120px; }
 .dock.err .pill { border-color: var(--err); } .dock.warn .pill { border-color: var(--warn); } .dock.acc .pill { border-color: var(--accent); }
 body.has-dock #main { padding-bottom: 190px; }
 @media (max-width: 900px) { .dock { left: 0; } .dock-thumb { display: none; } }
+
+/* image editor */
+.ed { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 16px; align-items: start; }
+.ed-left { display: flex; flex-direction: column; gap: 10px; }
+.ed-stage { position: relative; background: #07080b; border-radius: 8px; overflow: hidden; line-height: 0; }
+.ed-stage canvas { width: 100%; height: auto; display: block; touch-action: none; }
+.ed-stage canvas + canvas { position: absolute; inset: 0; }
+.ed-right { max-height: 72vh; overflow: auto; padding-right: 4px; }
+@media (max-width: 900px) { .ed { grid-template-columns: 1fr; } }

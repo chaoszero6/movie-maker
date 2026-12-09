@@ -8,6 +8,7 @@ A guide lives in data/guides/<id>.md with a small front matter:
     rating: all_ages            # all_ages | adult
     stages: story, plan, shots  # story, plan, shots, chat, fixes
     tags: weather, mood
+    durations: Kissing 4-7; Oral 5-9     # optional: suggested screen seconds per technique (label min-max)
     ---
     (markdown body)
 
@@ -40,6 +41,31 @@ def folder() -> Path:
     return f
 
 
+_DUR = re.compile(r"^(.*?)\s+(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s?$")
+_DUR_ROW = re.compile(r"^\|\s*\d*\s*\|\s*(.+?)\s*\|\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)\s*s\s*\|\s*$")
+
+
+def _durations(front: str, body: str) -> list[dict]:
+    """Suggested screen times: the `durations:` front-matter line (`Label 4-7; Label 5-9`), else the rows of a
+    `| # | Technique | 4–7 s |` table in the body."""
+    out = []
+    for part in front.split(";"):
+        m = _DUR.match(part.strip())
+        if m:
+            out.append({"label": m.group(1).strip(), "min_s": float(m.group(2)), "max_s": float(m.group(3))})
+    if not out:
+        for line in body.splitlines():
+            m = _DUR_ROW.match(line.strip())
+            if m:
+                out.append({"label": m.group(1).strip(), "min_s": float(m.group(2)), "max_s": float(m.group(3))})
+    return [d for d in out if 0 < d["min_s"] <= d["max_s"]]
+
+
+def durations_text(g: dict) -> str:
+    """'Kissing 4–7 s; Oral 5–9 s' ('' when the guide has none)."""
+    return "; ".join(f"{d['label']} {d['min_s']:g}–{d['max_s']:g} s" for d in g.get("durations") or [])
+
+
 def _slug(text: str) -> str:
     from .project import slugify
     return slugify(text)[:60] or "guide"
@@ -62,8 +88,12 @@ def _parse(text: str, fallback_title: str) -> tuple[dict, str]:
     stages = [s.strip() for s in (meta.get("stages") or "").split(",") if s.strip() in STAGES] or DEFAULT_STAGES
     return {"title": title, "description": meta.get("description", ""),
             "rating": "adult" if meta.get("rating", "").replace("-", "_") == "adult" else "all_ages",
-            "stages": stages, "tags": [t.strip() for t in (meta.get("tags") or "").split(",") if t.strip()]}, \
-        body.strip()
+            "stages": stages, "tags": [t.strip() for t in (meta.get("tags") or "").split(",") if t.strip()],
+            "durations": _durations(meta.get("durations", ""), body)}, body.strip()
+
+
+def _dur_line(d: dict) -> str:
+    return f"{d['label']} {d['min_s']:g}-{d['max_s']:g}"
 
 
 def _dump(meta: dict, body: str) -> str:
@@ -73,7 +103,8 @@ def _dump(meta: dict, body: str) -> str:
             f"rating: {meta.get('rating', 'all_ages')}\n"
             f"stages: {', '.join(meta.get('stages') or DEFAULT_STAGES)}\n"
             f"tags: {', '.join(meta.get('tags') or [])}\n"
-            "---\n\n" + body.strip() + "\n")
+            + (f"durations: {'; '.join(_dur_line(d) for d in meta['durations'])}\n" if meta.get("durations") else "")
+            + "---\n\n" + body.strip() + "\n")
 
 
 def _info(gid: str, meta: dict, body: str, path: Path) -> dict:
@@ -101,13 +132,26 @@ def list_all() -> list[dict]:
     return sorted(out, key=lambda g: g["title"].lower())
 
 
+def _clean_durations(items) -> list[dict]:
+    out = []
+    for d in items or []:
+        try:
+            label, lo, hi = str(d["label"]).replace(";", ",").strip(), float(d["min_s"]), float(d["max_s"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if label and 0 < lo <= hi:
+            out.append({"label": label, "min_s": lo, "max_s": hi})
+    return out
+
+
 def save(gid: str | None, meta: dict, body: str) -> dict:
     """Create (gid None) or update a guide. Returns it."""
     meta = {"title": (meta.get("title") or "").strip() or "Untitled guide",
             "description": meta.get("description", ""),
             "rating": "adult" if meta.get("rating") == "adult" else "all_ages",
             "stages": [s for s in meta.get("stages") or DEFAULT_STAGES if s in STAGES] or DEFAULT_STAGES,
-            "tags": [t.strip() for t in (meta.get("tags") or []) if str(t).strip()]}
+            "tags": [t.strip() for t in (meta.get("tags") or []) if str(t).strip()],
+            "durations": _clean_durations(meta.get("durations"))}
     f = folder()
     if not gid:
         gid, n = _slug(meta["title"]), 2
@@ -176,7 +220,8 @@ def block(ids: list[str], stage: str, allow_adult: bool) -> str:
             continue
         if g["rating"] == "adult" and not allow_adult:
             continue
-        parts.append(f"### Guide: {g['title']}\n{g['body']}")
+        dur = f"Suggested screen times: {durations_text(g)}\n" if g.get("durations") else ""
+        parts.append(f"### Guide: {g['title']}\n{dur}{g['body']}")
     if not parts:
         return ""
     return ("\n\n## The user's guides\nThe user wrote these guides for this film. Follow them closely where they "
@@ -184,8 +229,9 @@ def block(ids: list[str], stage: str, allow_adult: bool) -> str:
 
 
 def catalogue(guides: list[dict], allow_adult: bool) -> str:
-    rows = [f"- {g['id']}: {g['title']} — {g['description'] or '(no description)'}" for g in guides
-            if allow_adult or g["rating"] != "adult"]
+    rows = [f"- {g['id']}: {g['title']} — {g['description'] or '(no description)'}"
+            + (f" (suggested screen times: {durations_text(g)})" if g.get("durations") else "")
+            for g in guides if allow_adult or g["rating"] != "adult"]
     if not rows:
         return ""
     return ("\n\n## Scene guides you may assign\nFor every scene, list in `guides` the ids of the guides below that "

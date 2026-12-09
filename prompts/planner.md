@@ -12,10 +12,13 @@ General rules
   mood). Keep it short and concrete.
 - Characters: every character gets a whole-number `age` (the age the story gives; if the story doesn't say, choose
   one that fits). `description` is what a portrait shows: face shape, skin tone, eyes, hair (colour, length, style),
-  build, height, distinctive marks. `wardrobe` is the outfit they wear in the film. `voice` is how they sound.
+  distinctive marks. `height_cm` is a whole number, and heights must make sense next to each other (a child is
+  shorter than the adults). `body` is build, proportions and posture. `wardrobe` is the outfit they wear in the
+  film. `voice` is always filled: timbre, pitch, pace and accent.
   Never describe a character's clothing or look differently later on: the reference picture fixes it.
 - Locations: `description` is a painter's brief of the empty place: architecture, materials, props, light.
 - Use short ids in lowercase (`maya`, `old_house`, `s01`).
+- Pace: {{pace}}
 - Follow the user's directing notes for every scene and shot.
 
 {{guide}}

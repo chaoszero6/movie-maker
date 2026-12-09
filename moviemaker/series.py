@@ -109,7 +109,8 @@ def context(series_data: dict, b: SeriesBible, number: int, earlier: list[dict])
         lines.append("Series characters (their reference pictures fix how they look):")
         for c in b.characters:
             age = f", {c.age}" if c.age is not None else ""
-            lines.append(f"- {c.id}: {c.name}{age}. {c.description}"
+            size = (f" {c.height_cm} cm tall." if c.height_cm else "") + (f" Body: {c.body}." if c.body else "")
+            lines.append(f"- {c.id}: {c.name}{age}. {c.description}{size}"
                          + (f" Wears {c.wardrobe}." if c.wardrobe else "") + (f" Voice: {c.voice}." if c.voice else ""))
     if b.locations:
         lines.append("Series locations:")
@@ -127,7 +128,7 @@ STORY_RULE = ("\nWrite this episode with the series characters and places where 
               "looks. Add a new character or place only when the episode needs one the series doesn't have.")
 
 PLAN_RULE = ("\nIn this episode's bible, list only the characters and locations the episode uses. For a series "
-             "character or location use exactly its series id and copy its name, age, description, wardrobe and voice "
+             "character or location use exactly its series id and copy its name, age, height_cm, body, description, wardrobe and voice "
              "unchanged. Give a new character or location a new id that is not a series id. Use the series style.")
 
 

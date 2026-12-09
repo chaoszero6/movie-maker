@@ -314,6 +314,8 @@ window.renderReview = async function renderReview(main, pid) {
       h("div", { class: "row", style: { marginTop: "8px" } },
         h("button", { class: "sm", onclick: () => { selA = s.start; selB = s.end; draw(); sideTab = "comments"; drawSide(); } }, "Select whole shot"),
         h("a", { href: `#/p/${pid}/plan` }, h("button", { class: "sm" }, "Edit in plan")),
+        s.keyframe ? h("button", { class: "sm", title: "paint, camera angle, zoom; the clip is redone when you resume", onclick: () => openImageEditor({ pid, target: `keyframe:${s.shot}`, src: API.file(pid, s.keyframe), title: `keyframe ${s.shot}`, kind: "keyframe",
+          characters: (s.characters || []).map((c) => ({ id: c, name: c })), onDone: () => toast("The shot's clip is redone when you resume the project", "ok") }) }, "✎ Edit keyframe") : null,
         h("button", { class: "sm", onclick: async () => { if (await confirmBox("Render the whole shot again?", `Shot ${s.shot} is rendered again from its keyframe with a new seed, then the film is reassembled. For a local problem, a comment and a patch is faster.`, "Render again")) act(() => API.post(`/api/projects/${pid}/shots/${s.shot}/clip/rerender`, {}), "Queued"); } }, "↻ Render shot again")));
   }
   function fixesPane() {
