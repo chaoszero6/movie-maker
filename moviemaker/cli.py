@@ -62,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     n.add_argument("--quality", choices=("draft", "final"))
     n.add_argument("--orientation", choices=("16:9", "9:16"))
     n.add_argument("--length", type=float, help="target film length in seconds")
+    n.add_argument("--auto-length", action="store_true", help="let the writer choose the length")
     n.add_argument("--planner")
     n.add_argument("--series", action="store_true", help="the text is a series premise: write the series bible")
     n.add_argument("--no-run", action="store_true")
@@ -109,6 +110,9 @@ def main(argv: list[str] | None = None) -> int:
             render["orientation"] = args.orientation
         if args.length:
             render["target_length_s"] = args.length
+            render["length_mode"] = "fixed"
+        elif getattr(args, "auto_length", False):
+            render["length_mode"] = "auto"
         kind = "hint" if args.hint or len(text.split()) < st["agent"].get("hint_words", 120) else "story"
         if args.series:
             kind = "premise"
@@ -140,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("give the episode's hint or story as text or --file")
         p = SR.new_episode(sp, text=text, input_kind="story" if args.story else "hint", title=args.title,
                            notes=args.notes, run_mode=args.mode or "",
-                           render={"target_length_s": args.length} if args.length else None)
+                           render={"target_length_s": args.length, "length_mode": "fixed"} if args.length else None)
         print(f"episode {p.load()['series']['number']}: {p.id} in {p.dir}")
         return 0 if args.no_run else _run(p.id, None)
     if args.cmd == "run":

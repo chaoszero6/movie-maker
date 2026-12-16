@@ -17,8 +17,8 @@ from . import config
 from . import guides as G
 from . import poses
 from .llm import Client
-from .schema import (QMA_DISTANCES, QMA_ELEVATIONS, QMA_VIEWS, Character, Location, Plan, Scene, SeriesBible,
-                     Shot, plan_problems)
+from .schema import (QMA_DISTANCES, QMA_ELEVATIONS, QMA_VIEWS, Character, Location, Plan, Prop, Scene,
+                     SeriesBible, Shot, carried_attire_problem, plan_problems)
 
 
 class StoryOut(BaseModel):
@@ -44,6 +44,8 @@ class BibleOut(BaseModel):
     style: str
     characters: list[Character]
     locations: list[Location]
+    props: list[Prop] = Field(default_factory=list, description="Objects that matter to the story and appear in "
+                              "more than one shot; each gets a reference picture. Usually 0 to 4.")
     scenes: list[SceneBrief]
 
 
@@ -79,11 +81,110 @@ def _fill(template: str, **values) -> str:
     return template
 
 
+END_STATE_TEXT = (
+    "`blocking_end` — one entry per character in the shot, with the same fields as `blocking`, describing them in "
+    "the LAST frame of the shot, after the actions of the video_prompt: where they are, posture, facing, what each "
+    "hand holds, contact, attire. Copy the start entry when nothing changes for that person. The next shot's "
+    "`blocking` starts from this end state, changed only by where the new camera puts them (`frame`, `visible`).\n\n"
+    "`visible` and `face_visible` (in both `blocking` and `blocking_end`) — how much of the person the frame shows "
+    "('whole body', 'waist up', 'face close-up', 'legs only, face out of frame', 'from behind') and whether their "
+    "face is in the frame (false when it is out of frame, turned away or hidden).\n\n"
+    "`end_keyframe_prompt` — only when the last frame looks very different from the first: the camera tilts or pans "
+    "to reveal a face that the first frame did not show, someone turns round, a big move. Write the still LAST frame "
+    "like a keyframe_prompt (shot size, who is where, face visible, setting, light). Then set `face_visible: false` "
+    "in `blocking` and `true` in `blocking_end` for that person. Prefer starting on the face unless the reveal "
+    "matters to the story.\n\n")
+
+
+# What the character sheets show decides how the planner writes looks and clothes (render.character_sheet). `outfit`
+# is the wording from before the setting existed.
+SHEET_TEXT = {
+    "outfit": {
+        "wardrobe_rule": "`wardrobe` is the outfit they wear in the\n  film.",
+        "look_rule": "Never describe a character's clothing or look differently later on: the reference picture fixes it.",
+        "series_pictures": "faces, outfits and places",
+        "shot_look_rule": "Do not re-describe their face or outfit: the reference pictures carry that.",
+        "sheet_shows": "The character's sheet shows the usual\nwardrobe only.",
+    },
+    "face": {
+        "wardrobe_rule": (
+            "`wardrobe` is the outfit they wear in the\n  film. The reference picture is a close-up of the face only, so "
+            "the `body`, `height_cm` and `wardrobe` texts alone make\n  the body and the outfit look the same in every "
+            "shot. Always fill `body` in detail: build, shoulders, waist, limbs,\n  proportions, posture and any mark on "
+            "the body. In `wardrobe` name every garment with its colour, fabric, cut and\n  pattern, then footwear and "
+            "jewellery (\"bottle-green cotton sari with a thin gold border, matching short-sleeved\n  blouse, flat brown "
+            "leather sandals, two thin gold bangles\"). `description` is the face and hair only: no build, no\n  clothes, "
+            "no jewellery. `creature` is true for an animal or other non-human character (their picture shows the\n  whole "
+            "body), false for every person."),
+        "look_rule": "Never describe a character's look differently later on: the reference picture fixes the face, `body` "
+                     "the\n  body and `wardrobe` the clothes.",
+        "series_pictures": "faces and places",
+        "shot_look_rule": "Do not re-describe their face (the reference pictures carry it), their build or their usual\n  "
+                          "outfit (the `body` and `wardrobe` texts are added to this prompt automatically); other clothes "
+                          "go in `attire`.",
+        "sheet_shows": "The character's sheet is a close-up of\nthe face: `attire`, or `wardrobe` when it is empty, is added "
+                       "to the keyframe and video prompts and is all the models\nknow about the clothes, so write the "
+                       "complete outfit in `attire`, with the same colours and fabrics as the wardrobe.",
+    },
+}
+
+
+def length_rule(render: dict) -> tuple[str, str]:
+    """(the planner's film-length rule, the story writer's sizing rule). A project without `length_mode` is fixed."""
+    m = f"{float(render.get('max_shot_length_s', 10)):g}"
+    if render.get("length_mode", "fixed") != "auto":
+        t, s = int(render.get("target_length_s", 60)), f"{float(render.get('shot_length_s', 5)):g}"
+        return (f"Film length: about {t} seconds. Shots are usually {s} seconds and never longer than {m} seconds.",
+                f"sized for a film of about {t} seconds (roughly one story beat for every {s} seconds of screen time)")
+    cap = float(render.get("max_film_length_s") or 0)
+    rule = ("Film length: whatever the story needs; do not pad it and do not rush it. Each shot lasts as long as its "
+            f"action and dialogue need, from 3 up to {m} seconds.")
+    size = "as long as the hint needs: a few strong beats and no filler"
+    if cap > 0:
+        rule += f" The whole film stays under {cap:g} seconds."
+        size += f", for a film under {cap:g} seconds"
+    return rule, size
+
+
+REVERSE_TEXT = (
+    "\n`reverse_view` — every place has two pictures: its establishing view and the same place seen from the opposite "
+    "side. Set true when the camera looks the other way (the reverse shot of a conversation, the view back toward "
+    "the door or the window), so the room keeps its furniture, heights and light from both directions. The first "
+    "shot in a place shows its establishing view.\n")
+
+
+def talk_text(render: dict) -> str:
+    """The dialogue-rhythm rules (idea from Filmworkbench, MIT): H3 speaks at a fixed pace, so talking shots are sized
+    from their words. Only for projects with render.speech_rate_s_per_word (older projects: nothing)."""
+    rate = float(render.get("speech_rate_s_per_word") or 0)
+    if rate <= 0:
+        return ""
+    return (f"Talk (the video model speaks at a fixed pace, about {rate:g} s a word, and never stretches a line to fill its "
+            "shot; the rest is silence in which people stand still):\n"
+            "- Write the exchange first, then split it into shots. Keep a question and its answer in the same shot.\n"
+            f"- Size every talking shot to its words: about 0.5 s + {rate:g} s per word + 1.2 s per change of speaker + "
+            "1 s at the end. A shot much longer than that needs an action in the gap; lines that do not fit go to the "
+            "next shot.\n"
+            "- Line, cut, answer: end a shot just after a line and start the next on the person who answers, \"right "
+            "after the cut, <name> answers at once\". Aim for 1 to 1.5 s between speakers. Only after a heavy line hold "
+            "on the listener for 2 to 3 s, so that it lands.\n"
+            "- A pause lasts as long as something new happens in it (someone sees, understands or decides something). "
+            "Every question gets its answer, every piece of news a reaction that fits its weight.\n\n")
+
+
 def _ctx(render: dict) -> dict:
-    return {"target_length": int(render.get("target_length_s", 60)),
+    rule, size = length_rule(render)
+    auto = render.get("length_mode", "fixed") == "auto"
+    sheet = SHEET_TEXT["face" if render.get("character_sheet") == "face" else "outfit"]
+    return {**sheet, "length_rule": rule, "story_size": size, "end_state": END_STATE_TEXT if render.get("end_state") else "",
+            "episode_length": "Episodes are as long as each story needs." if auto else
+            f"Episodes are about {int(render.get('target_length_s', 60))} seconds each.",
+            "target_length": int(render.get("target_length_s", 60)),
             "shot_length": f"{float(render.get('shot_length_s', 5)):g}",
             "max_shot": f"{float(render.get('max_shot_length_s', 10)):g}",
             "chain": CHAIN_TEXT if render.get("keyframe_mode", "shot") == "scene" else "",
+            "talk": talk_text(render),
+            "reverse": REVERSE_TEXT if int(render.get("location_views", 1) or 1) >= 2 else "",
             "pace": config.PACES.get(render.get("pace", "normal"), config.PACES["normal"])["text"],
             "orientation": {"16:9": "landscape 16:9", "9:16": "vertical 9:16 (phone screen)"}.get(
                 render.get("orientation"), f"custom {render.get('custom_width')}x{render.get('custom_height')}")}
@@ -185,8 +286,9 @@ def write_bible(llm: Client, story: str, title: str, notes: str, render: dict,
         covered = {n for s in b.scenes for n in s.covers}
         for n, text in enumerate(required, 1):
             if n not in covered:
-                probs.append(f"REQUIRED item {n} ({text!r}) is not shown by any scene: add a scene for it and put "
-                             f"{n} in that scene's `covers`")
+                probs.append(f"REQUIRED item {n} ({text!r}) is in no scene's `covers`. If a scene already shows it, "
+                             f"add {n} to that scene's `covers` (one scene may cover several items); only if no "
+                             f"scene shows it, add a scene for it. Never show the same action in two scenes.")
         if more_check:
             probs += more_check(b)
         return probs
@@ -215,12 +317,14 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
     system = _fill(config.prompt_text("planner"), task=task, guide=guide, **ctx) + extra
     bible_json = bible.model_dump(mode="json")
     prev = [{"id": s.id, "video_prompt": s.video_prompt, "blocking": [b.model_dump() for b in s.blocking]}
+            | ({"blocking_end": [b.model_dump() for b in s.blocking_end]} if s.blocking_end else {})
             for s in prev_shots[-2:]]
     user = (f"Directing notes:\n{notes.strip() or '(none)'}\n\nFilm bible:\n{json.dumps(bible_json, ensure_ascii=False)}"
             f"\n\nThe two shots before this scene (for continuity):\n{json.dumps(prev, ensure_ascii=False)}"
             f"\n\nThe scene to shoot now:\n{scene.model_dump_json()}\n\nThe whole story, for reference:\n{story}")
     char_ids = {c.id for c in bible.characters}
     loc_ids = {l.id for l in bible.locations}
+    prop_ids = {x.id for x in bible.props}
     max_len = float(render.get("max_shot_length_s", 10))
     wps = config.PACES.get(render.get("pace", "normal"), config.PACES["normal"])["wps"]
 
@@ -234,6 +338,15 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
                     probs.append(f"shot {sh.id}: character id {cid!r} is not in the bible")
             if sh.location_id and sh.location_id not in loc_ids:
                 probs.append(f"shot {sh.id}: location_id {sh.location_id!r} is not in the bible")
+            bad = [x for x in sh.props if x not in prop_ids]
+            if bad:
+                probs.append(f"shot {sh.id}: props {bad} are not in the bible's props "
+                             f"({', '.join(sorted(prop_ids)) or 'none'})")
+            if sh.mid_keyframe and not 0.3 <= sh.mid_keyframe.at_s <= sh.duration_s - 0.3:
+                probs.append(f"shot {sh.id}: mid_keyframe.at_s must be between 0.3 and {sh.duration_s - 0.3:g}")
+            if i == 0 and prev_shots and render.get("end_state"):    # clothes carry over a scene change
+                sketch = Plan(title="", characters=bible.characters)
+                probs += carried_attire_problem(sketch, prev_shots[-1], sh)
             if sh.pose_id and pose_ids is not None and sh.pose_id not in pose_ids:
                 probs.append(f"shot {sh.id}: pose_id {sh.pose_id!r} is not in the pose library list "
                              f"({', '.join(sorted(pose_ids)) or 'none'}); leave it empty if none fits")
@@ -264,7 +377,17 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
                 probs.append(f"shot {sh.id}: the last shot of a scene cannot be continuous_with_next")
         return probs                  # continuity is only a warning (shown on the plan), never a reason to retry
 
-    return llm.json(ShotsOut, system, user, extra_check=check, on_wait=log).shots
+    shots = llm.json(ShotsOut, system, user, extra_check=check, on_wait=log).shots
+    if render.get("end_state"):
+        for sh in shots:
+            fill_end_state(sh)
+    return shots
+
+
+def fill_end_state(sh) -> None:
+    """A person the planner gave no end state keeps their start state (nothing changes for them in the shot)."""
+    have = {b.character for b in sh.blocking_end}
+    sh.blocking_end += [b.model_copy() for b in sh.blocking if b.character not in have]
 
 
 class Guides:
@@ -359,7 +482,7 @@ def make_plan(llm: Client, story: str, title: str, notes: str, render: dict, log
         scenes.append(Scene(id=sb.id, title=sb.title, location_id=sb.location_id, time_of_day=sb.time_of_day,
                             summary=sb.summary, target_seconds=sb.target_seconds, guides=sb.guides, shots=shots))
     plan = Plan(title=bible.title, logline=bible.logline, style=bible.style, characters=bible.characters,
-                locations=bible.locations, scenes=scenes)
+                locations=bible.locations, props=bible.props, scenes=scenes)
     if status:
         status(f"Plan written: {total} scenes, {len(all_shots)} shots", total, total)
     probs = plan_problems(plan, render)

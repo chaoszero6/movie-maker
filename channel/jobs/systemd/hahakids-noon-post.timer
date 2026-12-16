@@ -1,0 +1,10 @@
+[Unit]
+Description=Haha Kids Tamil weekend post at 12:35 on Saturday and Sunday (PC powered on by Home Assistant shortly before)
+
+[Timer]
+OnCalendar=Sat,Sun *-*-* 12:35:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -46,9 +46,14 @@ def effective(data: dict) -> dict:
     return s
 
 
+def silenced(spec: dict) -> set[str]:
+    """Shots whose own sound is used WITHOUT the voices (their separated effects stem): for silent shots where H3 made up babble."""
+    return {str(x) for x in (spec.get("video") or {}).get("no_voice_shots") or []}
+
+
 def is_default(spec: dict) -> bool:
     d = config.default_sound()
-    return (spec["video"].get("mode", "full") == "full" and float(spec["video"].get("volume", 1.0)) == 1.0
+    return (spec["video"].get("mode", "full") == "full" and not silenced(spec) and float(spec["video"].get("volume", 1.0)) == 1.0
             and not spec["music"] and not spec["narration"] and not spec["sfx"] and not spec.get("revoice")
             and bool(spec.get("loudnorm")) == bool(d["loudnorm"]))
 
@@ -146,6 +151,7 @@ def asset_specs(data: dict, plan, settings: dict, pdir: Path) -> dict[str, dict]
         return a.get("sig") == sg and all(f and (pdir / f).is_file() for f in files)
 
     revoiced = {r["shot"] for r in spec.get("revoice") or [] if r.get("shot") in shots}
+    revoiced |= {x for x in silenced(spec) if x in shots}      # these shots need their stems too
     every = needs_stems(spec) or spec.get("review_stems")      # review_stems: separated only to show in review
     if every or revoiced:
         for sid in shots if every else sorted(revoiced):
@@ -207,6 +213,80 @@ def speech_span(path: Path) -> tuple[float, float]:
     return begin, finish
 
 
+def silences(path: Path, noise_db: float = -38.0, min_s: float = 0.3, start: float = 0.0,
+             length: float | None = None) -> list[tuple[float, float]]:
+    """Quiet stretches (seconds from `start`) in a sound or video file, by ffmpeg's silencedetect."""
+    cmd = ["ffmpeg", "-v", "info", "-ss", f"{start:.3f}", "-i", str(path)]
+    if length:
+        cmd += ["-t", f"{length:.3f}"]
+    r = subprocess.run(cmd + ["-vn", "-af", f"silencedetect=noise={noise_db:g}dB:d={min_s:g}", "-f", "null", "-"],
+                       capture_output=True, text=True, timeout=300)
+    total = length or max(0.0, duration(path) - start)
+    out, begin = [], None
+    for line in r.stderr.splitlines():
+        if "silence_start:" in line:
+            begin = max(0.0, float(line.split("silence_start:")[1].split()[0]))
+        elif "silence_end:" in line and begin is not None:
+            out.append((begin, min(total, float(line.split("silence_end:")[1].split()[0]))))
+            begin = None
+    if begin is not None and total - begin > 0:
+        out.append((begin, total))
+    return out
+
+
+def pauses(data: dict, plan, pdir: Path, min_s: float = 2.0) -> dict:
+    """Every stretch of the finished film of `min_s` seconds or more without speech (idea from Filmworkbench, MIT):
+    H3 says a line and the people stand still. Per shot from its separated voices when they exist (exact), else
+    from the clip's own sound (louder ambience can hide a pause). Each pause names its shot and the lines around it.
+    Returns {"pauses": [...], "exact": every shot had separated voices}."""
+    from .dialogue import lines
+    film = data.get("film") or {}
+    timeline = film.get("timeline") or []
+    assets = data.get("sound_assets") or {}
+    quiet: list[list[float]] = []
+    exact = bool(timeline)
+    for seg in timeline:
+        stem = (assets.get(f"stem:{seg['shot']}") or {}).get("file")
+        clip = ((data.get("shots") or {}).get(seg["shot"]) or {}).get("clip", {}).get("file")
+        if seg.get("cuts") and film.get("file") and (pdir / film["file"]).is_file():   # cut inside: the film itself
+            src, noise, exact = pdir / film["file"], -32.0, False
+        elif stem and (pdir / stem).is_file():
+            src, noise = pdir / stem, -40.0
+        elif clip and (pdir / clip).is_file():
+            src, noise, exact = pdir / clip, -32.0, False
+        else:
+            exact = False
+            continue
+        off = float(seg["start"]) if seg.get("cuts") and src.name == Path(film.get("file") or "-").name else int(seg.get("trimmed_first") or 0) / 24
+        for a, b in silences(src, noise, 0.3, off, float(seg["duration"])):
+            a, b = seg["start"] + a, seg["start"] + b
+            if quiet and a - quiet[-1][1] < 0.08:      # a pause that runs on into the next shot
+                quiet[-1][1] = b
+            else:
+                quiet.append([a, b])
+    said = {}
+    if plan is not None:
+        for _, sh in plan.shots():
+            said[sh.id] = [f"{(plan.character(c).name if c and plan.character(c) else 'someone')}: “{w}”"
+                           for c, w in lines(plan, sh)]
+    order = [s["shot"] for s in timeline]
+    out = []
+    for a, b in quiet:
+        if b - a < min_s:
+            continue
+        mid = (a + b) / 2
+        seg = next((s for s in timeline if s["start"] <= mid < s["end"]), timeline[-1])
+        i = order.index(seg["shot"])
+        before = next((said[order[j]][-1] for j in range(i - 1, -1, -1) if said.get(order[j])), "")
+        after = next((said[order[j]][0] for j in range(i + 1, len(order)) if said.get(order[j])), "")
+        here = said.get(seg["shot"], [])
+        out.append({"start": round(a, 2), "end": round(b, 2), "length": round(b - a, 2), "shot": seg["shot"],
+                    "lines": here, "before": before, "after": after,
+                    "talk": bool(here) or bool(before and after and (i > 0 and said.get(order[i - 1]))
+                                               and (i + 1 < len(order) and said.get(order[i + 1])))})
+    return {"pauses": out, "exact": exact}
+
+
 def fit_speech(speech: Path, rest: Path | None, start: float, end: float, length: float, out_voice: Path,
                out_mix: Path) -> tuple[Path, Path]:
     """Stretch new speech to fill start..end (0.6×–1.6×, past that it is left long or short), place it there, and
@@ -246,7 +326,7 @@ def film_sig(data: dict, plan, settings: dict, pdir: Path) -> str:
         for item in spec[kind]:
             f = item.get("file")
             uploads.append(file_hash(pdir / f) if f and (pdir / f).is_file() else "")
-    revoiced = {r["shot"] for r in spec.get("revoice") or []}
+    revoiced = {r["shot"] for r in spec.get("revoice") or []} | silenced(spec)
     assets = {k: v["sig"] for k, v in asset_specs(data, plan, settings, pdir).items()
               if v["kind"] != "stem" or needs_stems(spec) or v["shot"] in revoiced}   # review-only stems: not in the film
     return sig("sound", {k: v for k, v in spec.items() if k != "review_stems"}, uploads, assets)
@@ -478,6 +558,9 @@ def clean(spec: dict, pdir: Path, shot_ids: set[str]) -> dict:
     v = spec.get("video") or {}
     out["video"] = {"mode": v.get("mode") if v.get("mode") in ("full", "dialogue", "effects", "off") else "full",
                     "volume": _num(v.get("volume"), 1.0, 0, 3)}
+    quiet = [x for x in dict.fromkeys(str(i) for i in v.get("no_voice_shots") or []) if x in shot_ids]
+    if quiet:
+        out["video"]["no_voice_shots"] = quiet
     d = spec.get("duck") or {}
     out["duck"] = {"enabled": bool(d.get("enabled", True)), "amount_db": _num(d.get("amount_db"), 12, 0, 30)}
     out["narration_ducks_video_db"] = _num(spec.get("narration_ducks_video_db"), 6, 0, 30)

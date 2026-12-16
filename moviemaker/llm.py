@@ -76,6 +76,7 @@ class Client:
     def __init__(self, profile: dict, name: str = ""):
         self.p = profile
         self.name = name
+        self.fallback_client = None          # set by client() when the profile names a `fallback` profile
         self.provider = profile.get("provider", "openai")
         self.model = profile.get("model", "")
         self.key = config.api_key(profile)
@@ -83,7 +84,10 @@ class Client:
         self.max_tokens = int(profile.get("max_tokens") or 16000)
         base = (profile.get("base_url") or "").rstrip("/")
         headers = config.parse_headers(profile.get("headers", ""))
-        if self.provider == "anthropic":
+        if self.provider == "claude_code":
+            self._c = None                # no SDK: runs the `claude` CLI (the Claude Code login), see _claude_code
+            self._official = False
+        elif self.provider == "anthropic":
             import anthropic
             kw = {"timeout": self.timeout, "max_retries": 2}
             if headers:
@@ -105,10 +109,30 @@ class Client:
     # ------------------------------------------------------------------------------------------ raw call
     def text(self, system: str, user: str, images: list[Image] | None = None, max_tokens: int | None = None,
              wait_s: float = 3600, on_wait: Callable[[str], None] | None = None) -> str:
-        """One request, the answer's text. Retries while llm-manager says the GPU is busy (503)."""
+        """One request, the answer's text. Retries while llm-manager says the GPU is busy (503).
+
+        When the profile fails with a provider error (rate limit, timeout, server error, …) and the
+        profile names a `fallback` profile, that one tries once and the event log says which. An
+        abort or a refusal is never followed by a fallback. The fallback itself does not fall back."""
+        try:
+            return self._text(system, user, images, max_tokens, wait_s, on_wait)
+        except (LLMAborted, LLMRefused):
+            raise
+        except LLMError as e:
+            if self.fallback_client is None:
+                raise
+            if on_wait:
+                on_wait(f"{self.name or self.provider} failed — trying fallback {self.fallback_client.name}: {str(e)[:160]}")
+            return self.fallback_client.text(system, user, images=images, max_tokens=max_tokens,
+                                             wait_s=wait_s, on_wait=on_wait)
+
+    def _text(self, system: str, user: str, images: list[Image] | None, max_tokens: int | None,
+              wait_s: float, on_wait: Callable[[str], None] | None) -> str:
         deadline = time.time() + wait_s
         while True:
             try:
+                if self.provider == "claude_code":
+                    return self._claude_code(system, user, images or [])
                 if self.provider == "anthropic":
                     return self._anthropic(system, user, images or [], max_tokens or self.max_tokens)
                 return self._openai(system, user, images or [], max_tokens or self.max_tokens)
@@ -136,6 +160,38 @@ class Client:
                     continue
                 raise LLMError(f"{self.name or self.provider} ({self.model}): {type(e).__name__}: "
                                f"{getattr(e, 'message', None) or e}") from e
+
+    def _claude_code(self, system: str, user: str, images: list[Image]) -> str:
+        """One request through `claude -p` (the Claude Code login, no API key). Pictures are written to a temp folder and
+        read with the Read tool; every other tool is switched off, so it only answers."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="mm-claude-") as tmp:
+            prompt = system.rstrip() + "\n\n---\n" + user
+            allow = []
+            if images:
+                names = []
+                for i, im in enumerate(images, 1):
+                    f = f"{tmp}/image{i}.{'png' if 'png' in im.media_type else 'jpg'}"
+                    open(f, "wb").write(im.data)
+                    names.append(f)
+                prompt += "\n\nThe picture(s) are these files; open each with your Read tool before answering:\n" + "\n".join(names)
+                allow = ["--allowedTools", "Read", "--add-dir", tmp]
+            cmd = ["claude", "-p", "--model", self.model or "claude-opus-5-5", "--permission-mode", "dontAsk", *allow,
+                   "--disallowedTools", "Bash,Edit,Write,Glob,Grep,WebSearch,WebFetch,Task" + ("" if images else ",Read")]
+            if self.p.get("effort"):
+                cmd += ["--effort", str(self.p["effort"])]
+            try:
+                r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, cwd=tmp, timeout=self.timeout)
+            except subprocess.TimeoutExpired as e:
+                raise LLMError(f"{self.name or 'claude'}: the claude CLI took longer than {self.timeout:.0f} s") from e
+            except FileNotFoundError as e:
+                raise LLMError("the claude CLI is not installed or not on PATH") from e
+        out = (r.stdout or "").strip()
+        if r.returncode != 0 or not out:
+            tail = ((r.stderr or "") + out)[-400:].strip()
+            raise LLMError(f"{self.name or 'claude'} ({self.model}): claude CLI exit {r.returncode}: {tail}")
+        return out
 
     def _anthropic(self, system: str, user: str, images: list[Image], max_tokens: int) -> str:
         content = [{"type": "image", "source": {"type": "base64", "media_type": im.media_type, "data": im.b64()}}
@@ -209,6 +265,8 @@ class Client:
         raise LLMError(f"no valid answer after {attempts + 1} tries: {last_err[:600]}")
 
     def list_models(self) -> list[dict]:
+        if self.provider == "claude_code":
+            return [{"id": m, "name": m} for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")]
         if self.provider == "anthropic":
             return [{"id": m.id, "name": getattr(m, "display_name", m.id)} for m in self._c.models.list()]
         out = []
@@ -252,4 +310,8 @@ def client(settings: dict, profile_name: str) -> Client:
     profiles = settings["llm"]["profiles"]
     if profile_name not in profiles:
         raise LLMError(f"no LLM profile named {profile_name!r} (Settings → LLM profiles)")
-    return Client(profiles[profile_name], profile_name)
+    c = Client(profiles[profile_name], profile_name)
+    fb = (profiles[profile_name].get("fallback") or "").strip()
+    if fb and fb != profile_name and fb in profiles:      # one hop: the fallback itself never falls back
+        c.fallback_client = Client(profiles[fb], fb)
+    return c

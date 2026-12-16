@@ -5,7 +5,7 @@ window.renderReview = async function renderReview(main, pid) {
   const FPS = 24;
   let TRACKS = [];
   const AUDIO_COLORS = { dialogue: "#5aa9ff", clip: "#4d8fd8", effects: "#b48cff", narration: "#3ccf8e", sfx: "#f7c948", music: "#ff8a5c" };
-  const COLORS = { open: "#f5a524", planned: "#5aa9ff", fixing: "#f7c948", fixed: "#3ccf8e", wontfix: "#646b7c" };
+  const COLORS = { open: "#f5a524", planned: "#5aa9ff", fixing: "#f7c948", fixed: "#3ccf8e", wontfix: "#646b7c", suggested: "#b48cff" };
   const CATS = [["picture", "Picture glitch / artefact"], ["identity", "Face / identity / outfit"], ["motion", "Motion / action"], ["camera", "Camera / framing"],
     ["audio", "Sound / music"], ["dialogue", "Dialogue / voice"], ["lipsync", "Lip sync"], ["continuity", "Continuity"], ["timing", "Timing / pacing"], ["other", "Other"]];
 
@@ -23,6 +23,8 @@ window.renderReview = async function renderReview(main, pid) {
   let loopSel = false;
   let fixDraft = R.fix_plan ? JSON.parse(JSON.stringify(R.fix_plan)) : null;
   const thumbImgs = [];
+  let pauses = null, pausesBusy = false, pausesAll = false;
+  let cutDraft = JSON.parse(JSON.stringify(R.cuts || { shots: [], ranges: [] }));
 
   // ---------------------------------------------------------------------------- layout
   const video = h("video", { src: API.file(pid, R.film), preload: "auto", playsinline: true });
@@ -45,6 +47,7 @@ window.renderReview = async function renderReview(main, pid) {
     selInfo,
     h("button", { class: "sm ghost", title: "Clear selection (Esc)", onclick: () => { selA = selB = null; selectedComment = null; draw(); drawSide(); } }, "✕"),
     h("button", { class: "sm", title: "Play the selection", onclick: () => playSel() }, "▶ sel"),
+    h("button", { class: "sm", title: "Cut the selected stretch out of the film (X). Nothing is rendered again; Cuts tab puts it back", onclick: () => cutSel() }, "✂ Cut"),
     chk("Loop", false, (v) => (loopSel = v)),
     sel([[0.25, "0.25×"], [0.5, "0.5×"], [1, "1×"], [1.5, "1.5×"], [2, "2×"]], 1, (v) => (video.playbackRate = Number(v)), { style: { width: "auto" }, title: "Playback speed" }),
     h("span", { class: "row", style: { flexWrap: "nowrap", gap: "6px" } }, h("span", { class: "small muted" }, "Zoom"), zoom));
@@ -61,7 +64,7 @@ window.renderReview = async function renderReview(main, pid) {
     h("a", { href: `#/p/${pid}`, class: "muted" }, "← Project"), h("h1", {}, "Review"), h("span", { class: "badge" }, R.film),
     h("span", { class: "muted small" }, `${R.width}×${R.height} · ${R.duration.toFixed(1)}s · ${R.timeline.length} shots`),
     h("div", { class: "grow" }),
-    h("span", { class: "small faint" }, h("kbd", {}, "Space"), " play ", h("kbd", {}, "←→"), " frame ", h("kbd", {}, "⇧←→"), " 1s ", h("kbd", {}, "I"), h("kbd", {}, "O"), " in/out ", h("kbd", {}, "C"), " comment"),
+    h("span", { class: "small faint" }, h("kbd", {}, "Space"), " play ", h("kbd", {}, "←→"), " frame ", h("kbd", {}, "⇧←→"), " 1s ", h("kbd", {}, "I"), h("kbd", {}, "O"), " in/out ", h("kbd", {}, "C"), " comment ", h("kbd", {}, "X"), " cut"),
     h("a", { href: API.file(pid, R.film), download: R.film.split("/").pop() }, h("button", { class: "sm" }, "↓ Download")));
   main.append(header, h("div", { class: "rv" }, h("div", { class: "rv-top" }, player, side), bar, tl));
 
@@ -169,6 +172,8 @@ window.renderReview = async function renderReview(main, pid) {
 
   // mouse: click = seek, drag = select, click a comment = select it
   let drag = null;
+  let touchy = false;            // a finger, not a mouse: one tap on a shot selects it (no shift or double-click on phones)
+  canvas.addEventListener("pointerdown", (e) => { touchy = e.pointerType === "touch"; });
   canvas.addEventListener("mousedown", (e) => {
     const rect = canvas.getBoundingClientRect(); const x = e.clientX - rect.left, y = e.clientY - rect.top; const t = Math.max(0, Math.min(R.duration, x / pps));
     const [cy, ch] = trackY.comments;
@@ -181,7 +186,7 @@ window.renderReview = async function renderReview(main, pid) {
       if (it && !e.shiftKey) { selA = it.start; selB = it.end; selectedComment = null; video.pause(); seek(it.start); draw(); drawSide(); return; }
     } else if (row && ["thumbs", "shots"].includes(row[0])) target = { track: "video", layer: "" };
     const [sy, sh] = trackY.shots;
-    if (y >= sy && y < sy + sh && e.detail === 2) { const s = segAt(t); if (s) { selA = s.start; selB = s.end; draw(); drawSide(); } return; }
+    if (y >= sy && y < sy + sh && (e.detail === 2 || touchy)) { const s = segAt(t); if (s) { selA = s.start; selB = s.end; draw(); drawSide(); } return; }
     if (e.shiftKey && selA != null) { selB = t; draw(); drawSide(); return; }
     drag = { t0: t, moved: false }; video.pause(); seek(t);
   });
@@ -222,6 +227,7 @@ window.renderReview = async function renderReview(main, pid) {
     else if (k === "ArrowRight") { e.preventDefault(); e.shiftKey ? seek(video.currentTime + 1) : step(1); }
     else if (k === "i" || k === "I") markIn();
     else if (k === "o" || k === "O") markOut();
+    else if (k === "x" || k === "X") { e.preventDefault(); cutSel(); }
     else if (k === "c" || k === "C") { e.preventDefault(); sideTab = "comments"; if (selA == null) { selA = Math.max(0, video.currentTime - 0.5); selB = Math.min(R.duration, video.currentTime + 0.5); draw(); } drawSide(); setTimeout(() => $("#rv-comment-text")?.focus(), 0); }
     else if (k === "Escape") { selA = selB = null; selectedComment = null; draw(); drawSide(); }
     else if (k === "Home") seek(0);
@@ -240,12 +246,15 @@ window.renderReview = async function renderReview(main, pid) {
     updSelInfo();
     side.innerHTML = "";
     const open = R.comments.filter((c) => ["open", "planned"].includes(c.status)).length;
-    side.append(h("div", { class: "tabs" }, [["comments", `Comments`, R.comments.length], ["shot", "Shot", null], ["fixes", "Fixes", (fixDraft?.fixes?.length || 0) + R.fixes_pending.length]].map(([k, l, n]) =>
+    const suggested = R.comments.filter((c) => c.status === "suggested").length;
+    side.append(h("div", { class: "tabs" }, [["comments", `Comments`, R.comments.length], ["shot", "Shot", null], ["fixes", "Fixes", (fixDraft?.fixes?.length || 0) + R.fixes_pending.length], ["checks", "Checks", suggested || null], ["cuts", "Cuts", (R.cuts?.shots?.length || 0) + (R.cuts?.ranges?.length || 0) || null]].map(([k, l, n]) =>
       h("a", { href: "javascript:void 0", class: sideTab === k ? "on" : "", onclick: () => { sideTab = k; drawSide(); } }, l, n ? h("span", { class: "badge" }, n) : null))));
     const pane = h("div", { class: "pane" });
     side.append(pane);
     if (sideTab === "comments") pane.append(commentsPane(open));
     else if (sideTab === "shot") pane.append(shotPane());
+    else if (sideTab === "checks") pane.append(checksPane());
+    else if (sideTab === "cuts") pane.append(cutsPane());
     else pane.append(fixesPane());
   }
   function commentsPane(open) {
@@ -283,6 +292,7 @@ window.renderReview = async function renderReview(main, pid) {
           h("button", { class: "ghost sm", onclick: (e) => { e.stopPropagation(); editComment(c); } }, "Edit"),
           selRange() && c.id === selectedComment ? null : null,
           h("button", { class: "ghost sm", title: "Use the current selection as this comment's range", disabled: !selRange(), onclick: async (e) => { e.stopPropagation(); const rr = selRange(); await act(() => API.put(`/api/projects/${pid}/review/comments/${c.id}`, { start: rr[0], end: rr[1] }), "Range updated"); await reload(); } }, "Set range"),
+          c.status === "suggested" ? h("button", { class: "sm", title: "a fault the story check found: keep it, then plan fixes as usual", onclick: async (e) => { e.stopPropagation(); await act(() => API.put(`/api/projects/${pid}/review/comments/${c.id}`, { status: "open" }), "Kept"); await reload(); } }, "✓ Keep") : null,
           c.status !== "fixed" ? h("button", { class: "ghost sm", onclick: async (e) => { e.stopPropagation(); await act(() => API.put(`/api/projects/${pid}/review/comments/${c.id}`, { status: c.status === "wontfix" ? "open" : "wontfix" })); await reload(); } }, c.status === "wontfix" ? "Reopen" : "Won't fix") : null,
           h("button", { class: "ghost sm danger", onclick: async (e) => { e.stopPropagation(); if (await confirmBox("Delete comment", c.text, "Delete")) { await act(() => API.del(`/api/projects/${pid}/review/comments/${c.id}`)); await reload(); } } }, "Delete"))));
     }
@@ -317,6 +327,125 @@ window.renderReview = async function renderReview(main, pid) {
         s.keyframe ? h("button", { class: "sm", title: "paint, camera angle, zoom; the clip is redone when you resume", onclick: () => openImageEditor({ pid, target: `keyframe:${s.shot}`, src: API.file(pid, s.keyframe), title: `keyframe ${s.shot}`, kind: "keyframe",
           characters: (s.characters || []).map((c) => ({ id: c, name: c })), onDone: () => toast("The shot's clip is redone when you resume the project", "ok") }) }, "✎ Edit keyframe") : null,
         h("button", { class: "sm", onclick: async () => { if (await confirmBox("Render the whole shot again?", `Shot ${s.shot} is rendered again from its keyframe with a new seed, then the film is reassembled. For a local problem, a comment and a patch is faster.`, "Render again")) act(() => API.post(`/api/projects/${pid}/shots/${s.shot}/clip/rerender`, {}), "Queued"); } }, "↻ Render shot again")));
+  }
+  // ---- checks: pauses without speech, and the story check (both ideas from Filmworkbench)
+  function thumbAt(t) { const i = Math.max(0, Math.min(R.thumbs.length - 1, Math.floor(t / (R.thumb_every || 1)))); return R.thumbs[i] ? API.file(pid, R.thumbs[i]) : ""; }
+  function selectRange(a, b) { selA = a; selB = b; seek(a); draw(); updSelInfo(); }
+  async function findPauses() {
+    pausesBusy = true; drawSide();
+    try { pauses = await API.get(`/api/projects/${pid}/review/pauses`); } catch (e) { toast(e.message, "err"); }
+    pausesBusy = false; drawSide();
+  }
+  async function cutSel() {
+    const r = selRange();
+    if (!r || r[1] - r[0] < 1 / FPS) { toast("Select the stretch to cut first: drag on the timeline, or press I and O", "warn"); return; }
+    if (!confirm(`Cut ${fmtTC(r[0])} → ${fmtTC(r[1])} (${(r[1] - r[0]).toFixed(1)} s) out of the film?\n\n${shotsIn(r).join(", ")}\n\nA shot covered whole is left out; nothing is rendered again and the old film is kept. The Cuts tab puts it back.`)) return;
+    await act(() => API.post(`/api/projects/${pid}/review/cut`, { start: r[0], end: r[1] }), "Cut — the film is being put together again");
+    selA = selB = null; sideTab = "cuts"; await reload(); waitFilm();
+  }
+  async function waitFilm() {            // the worker puts the film together again; show it when it is ready
+    const before = R.film;
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 5000));
+      if (!document.body.contains(side)) return;
+      const st = (await API.get(`/api/projects/${pid}`)).state;
+      if (st.status === "error") { toast("Putting the film together failed: " + (st.error || ""), "err"); return; }
+      if (["done", "idle", "waiting_approval", "paused", "cancelled"].includes(st.status)) { await reload(); if (R.film === before) toast("The film is unchanged", "warn"); return; }
+    }
+  }
+  // a frame as shown in the film → the same frame in its clip (the trimmed start and earlier cuts skipped)
+  function clipFrame(seg, f) {
+    let c = f + (seg.trimmed_first || 0);
+    for (const [a, b] of [...(seg.cuts || [])].sort((x, y) => x[0] - y[0])) if (a <= c) c += b - a + 1;
+    return c;
+  }
+  function addSel(r) {
+    const total = R.scenes.reduce((n, sc) => n + sc.shots.length, 0);
+    for (const seg of R.timeline.filter((s) => r[1] > s.start && r[0] < s.end)) {
+      const whole = Math.min(r[1], seg.end) - Math.max(r[0], seg.start) >= seg.duration - 1.5 / FPS;
+      if (whole && cutDraft.shots.length + 1 < total) { cutDraft.shots = [...new Set([...cutDraft.shots, seg.shot])]; continue; }
+      if (whole) { toast(`${seg.shot} is the only shot left: a film keeps at least one shot, so cut a part of it instead`, "warn"); continue; }
+      const a = frameIn(seg, Math.max(r[0], seg.start));
+      const b = Math.max(a, Math.min(seg.frames - 1, Math.ceil((Math.min(r[1], seg.end) - seg.start) * FPS) - 1));
+      cutDraft.ranges = [...cutDraft.ranges, { shot: seg.shot, a: clipFrame(seg, a), b: Math.min((seg.clip_frames || 1e9) - 1, clipFrame(seg, b)) }];
+    }
+    selA = selB = null; draw(); drawSide();
+  }
+  function cutsPane() {
+    const box = h("div", { class: "col" });
+    const out = new Set(cutDraft.shots);
+    const changed = JSON.stringify(cutDraft) !== JSON.stringify(R.cuts || { shots: [], ranges: [] });
+    const total = R.scenes.reduce((n, sc) => n + sc.shots.length, 0);
+    const toggle = (ids, keep) => {
+      cutDraft.shots = keep ? cutDraft.shots.filter((x) => !ids.includes(x)) : [...new Set([...cutDraft.shots, ...ids])];
+      if (cutDraft.shots.length >= total) { toast(total === 1 ? "This film has one shot, and a film keeps at least one: select a part of it on the timeline and add it instead" : "Keep at least one shot in the film", "warn"); cutDraft.shots = cutDraft.shots.filter((x) => !ids.includes(x)); }
+      drawSide();
+    };
+    box.append(h("div", { class: "small muted" }, "Untick a scene or a shot to leave it out of the film. To cut part of a shot, select it on the timeline and press ✂ Cut. The film is put together again from the clips already made: nothing is rendered again, nothing is deleted, and the old film is kept."));
+    for (const sc of R.scenes) {
+      const ids = sc.shots.map((s) => s.id), kept = ids.filter((i) => !out.has(i)).length;
+      const scBox = h("input", { type: "checkbox", checked: kept > 0, onchange: (e) => toggle(ids, e.target.checked) });
+      scBox.indeterminate = kept > 0 && kept < ids.length;
+      box.append(h("div", { class: "card", style: { padding: "8px 10px" } },
+        h("label", { class: "row", style: { fontWeight: 600 } }, scBox, `${sc.id} · ${sc.title || ""}`, h("span", { class: "muted small" }, `${kept}/${ids.length} shots`)),
+        sc.shots.map((s) => h("label", { class: "cut-shot" + (out.has(s.id) ? " out" : "") },
+          h("input", { type: "checkbox", checked: !out.has(s.id), onchange: (e) => toggle([s.id], e.target.checked) }),
+          s.poster ? h("img", { src: API.file(pid, s.poster) }) : null,
+          h("span", { class: "sid" }, s.id), h("span", { class: "muted small" }, `${Number(s.duration).toFixed(1)} s`),
+          h("div", { class: "grow" }),
+          R.timeline.find((x) => x.shot === s.id) ? h("button", { class: "ghost sm", title: "Go to this shot", onclick: (e) => { e.preventDefault(); video.currentTime = R.timeline.find((x) => x.shot === s.id).start + 1e-3; } }, "▶") : null))));
+    }
+    const r = selRange();
+    box.append(h("div", { class: "card", style: { padding: "8px 10px" } },
+      h("div", { class: "row" }, h("b", {}, "Timeline selection"), h("span", { class: "small muted" }, r ? `${fmtTC(r[0])} → ${fmtTC(r[1])} (${(r[1] - r[0]).toFixed(1)} s)` : "none")),
+      r ? h("button", { class: "sm", style: { marginTop: "6px" }, onclick: () => addSel(r) }, "＋ Add the selection to the cuts")
+        : h("div", { class: "small faint" }, "Drag on the timeline (or press I and O) to select a stretch, then add it here.")));
+    box.append(h("h3", {}, "Stretches cut inside shots"));
+    if (!cutDraft.ranges.length) box.append(h("div", { class: "small faint" }, "None. Select part of the timeline and press ✂ Cut."));
+    for (const r of cutDraft.ranges)
+      box.append(h("div", { class: "row small" }, h("b", {}, r.shot), `clip frames ${r.a}–${r.b} (${((r.b - r.a + 1) / FPS).toFixed(2)} s)`,
+        out.has(r.shot) ? h("span", { class: "faint" }, "· shot left out") : null, h("div", { class: "grow" }),
+        h("button", { class: "ghost sm", onclick: () => { cutDraft.ranges = cutDraft.ranges.filter((x) => x !== r); drawSide(); } }, "Put back")));
+    box.append(h("div", { class: "row", style: { marginTop: "8px" } },
+      h("button", { class: "primary sm", disabled: !changed, onclick: async () => {
+        await act(() => API.put(`/api/projects/${pid}/cuts`, cutDraft), "The film is being put together again"); await reload(); waitFilm(); } }, "Apply cuts"),
+      changed ? null : h("span", { class: "small faint" }, "nothing to apply yet: untick a shot or add a selection"),
+      h("button", { class: "ghost sm", disabled: !changed, onclick: () => { cutDraft = JSON.parse(JSON.stringify(R.cuts || { shots: [], ranges: [] })); drawSide(); } }, "Undo changes"),
+      (R.cuts?.shots?.length || R.cuts?.ranges?.length) ? h("button", { class: "ghost sm", onclick: () => { cutDraft = { shots: [], ranges: [] }; drawSide(); } }, "Put everything back") : null));
+    return box;
+  }
+  function checksPane() {
+    const box = h("div", { class: "col" });
+    const sc = R.story_check;
+    const running = sc?.status === "running";
+    const scBtn = h("button", { class: "primary sm", disabled: running, onclick: async () => {
+      await act(() => API.post(`/api/projects/${pid}/review/story_check`), "Story check started"); await reload(); } }, running ? "Watching the film…" : sc ? "↻ Run the story check again" : "Run the story check");
+    box.append(h("div", { class: "card", style: { padding: "10px" } },
+      h("div", { class: "row" }, h("b", {}, "Story check"), h("div", { class: "grow" }), scBtn),
+      h("div", { class: "small muted", style: { margin: "4px 0" } }, "The vision LLM watches the film's frames and what is said without the plan, writes the story it understood and where it stumbled, then reads the plan and keeps the serious faults. They appear in Comments as suggested: keep the ones you agree with, then plan fixes."),
+      sc?.status === "error" ? h("div", { class: "notice warn" }, sc.error || "the story check failed") : null,
+      sc?.story ? [h("h3", {}, "What it understood"), h("div", { class: "small", style: { whiteSpace: "pre-wrap" } }, sc.story)] : null,
+      sc?.stumbles?.length ? [h("h3", {}, "Where it stumbled (before reading the plan)"), ...sc.stumbles.map((x) => h("div", { class: "small comment-item", onclick: () => selectRange(x.at_s, Math.min(R.duration, x.at_s + 1.5)) }, h("b", {}, fmtTC(x.at_s)), " ", x.text))] : null,
+      sc?.summary ? [h("h3", {}, "After reading the plan"), h("div", { class: "small" }, sc.summary, ` · ${sc.faults || 0} suggested comment${sc.faults === 1 ? "" : "s"}`)] : null));
+    if (running) setTimeout(() => { if (sideTab === "checks") reload().catch(() => {}); }, 6000);
+    const list = (pauses?.pauses || []).filter((x) => pausesAll || x.talk);
+    box.append(h("div", { class: "card", style: { padding: "10px" } },
+      h("div", { class: "row" }, h("b", {}, "Pauses without speech"), h("div", { class: "grow" }),
+        h("button", { class: "sm", disabled: pausesBusy, onclick: findPauses }, pausesBusy ? "Listening…" : pauses ? "↻ Find again" : "Find pauses of 2 s or more")),
+      h("div", { class: "small muted", style: { margin: "4px 0" } }, "The video model says a line and people then stand still. For each pause: what sets it off, what we see because of it, and when the last new thing happens. Trim it, or give the people something to do."),
+      pauses && !pauses.exact ? h("div", { class: "small", style: { color: "var(--warn)" } }, "Measured on the clips' whole sound: loud ambience can hide a pause. Separate the voices (Sound) for exact results.") : null,
+      pauses ? chk("also pauses away from any talk", pausesAll, (v) => { pausesAll = v; drawSide(); }) : null,
+      pauses && !list.length ? h("div", { class: "small muted" }, "No pauses of 2 s or more where people talk.") : null,
+      ...list.map((x) => h("div", { class: "comment-item", onclick: () => selectRange(x.start, x.end) },
+        h("div", { class: "meta" }, h("b", {}, `${fmtTC(x.start)} → ${fmtTC(x.end)}`), h("span", { class: "badge" }, `${x.length.toFixed(1)} s`), h("span", { class: "badge" }, x.shot)),
+        h("div", { class: "row", style: { gap: "4px", margin: "4px 0" } }, h("img", { src: thumbAt(x.start + 0.1), style: { height: "44px", borderRadius: "3px" } }), h("img", { src: thumbAt(Math.max(x.start, x.end - 0.2)), style: { height: "44px", borderRadius: "3px" } })),
+        x.before ? h("div", { class: "small muted" }, "Before: ", x.before) : null,
+        x.lines?.length ? h("div", { class: "small" }, "In the shot: ", x.lines.join(" · ")) : null,
+        x.after ? h("div", { class: "small muted" }, "After: ", x.after) : null,
+        h("button", { class: "ghost sm", style: { marginTop: "4px" }, onclick: async (e) => { e.stopPropagation();
+          const c = await act(() => API.post(`/api/projects/${pid}/review/comments`, { start: x.start, end: x.end, track: "both", category: "timing", text: `${x.length.toFixed(1)} s without speech in ${x.shot}: trim it, or give the people an action that carries it` }), "Comment added");
+          R.comments.push(c); draw(); } }, "＋ Comment: trim this pause")))));
+    return box;
   }
   function fixesPane() {
     const box = h("div", { class: "col" });
@@ -370,6 +499,7 @@ window.renderReview = async function renderReview(main, pid) {
     const film = R.film, ids = audioTracks().map((t) => t.id).join();
     R = await API.get(`/api/projects/${pid}/review`);
     if (audioTracks().map((t) => t.id).join() !== ids) return render();   // the sound tracks changed: lay the page out again
+    cutDraft = JSON.parse(JSON.stringify(R.cuts || { shots: [], ranges: [] }));
     if (!keepDraft || (!fixDraft && R.fix_plan)) fixDraft = R.fix_plan ? JSON.parse(JSON.stringify(R.fix_plan)) : null;
     if (R.film !== film) { const t = video.currentTime; video.src = API.file(pid, R.film); video.currentTime = t; loadThumbs(); toast("The film was updated", "ok"); }
     draw(); drawSide();

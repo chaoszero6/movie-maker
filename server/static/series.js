@@ -14,7 +14,7 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
   function drawHeader() {
     header.innerHTML = "";
     const st = P.state, s = st.status;
-    const titleInp = h("input", { value: P.title || P.bible?.title || pid, style: { fontSize: "20px", fontWeight: 600, background: "transparent", border: "1px solid transparent", padding: "2px 6px", width: "auto", minWidth: "260px" } });
+    const titleInp = h("input", { value: P.title || P.bible?.title || pid, style: { fontSize: "20px", fontWeight: 600, background: "transparent", border: "1px solid transparent", padding: "2px 6px", width: "auto", minWidth: "min(260px, 100%)", maxWidth: "100%" } });
     titleInp.addEventListener("focus", () => (titleInp.style.borderColor = "var(--line2)"));
     titleInp.addEventListener("blur", () => (titleInp.style.borderColor = "transparent"));
     titleInp.addEventListener("change", async () => { P = await act(() => API.patch(`/api/projects/${pid}`, { title: titleInp.value }), "Title saved"); drawHeader(); });
@@ -23,6 +23,7 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
     if (["idle", "paused", "error", "cancelled", "done"].includes(s) && (!P.bible || todo || s !== "done"))
       ctl.append(h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/resume`), "Queued") }, !P.bible ? "▶ Write the series bible" : todo ? `▶ Make ${todo} picture${todo > 1 ? "s" : ""}` : "▶ Resume"));
     if (["running", "queued"].includes(s)) ctl.append(h("button", { onclick: () => act(() => API.post(`/api/projects/${pid}/pause`), "Pausing after the current job") }, "❚❚ Pause"), h("button", { class: "danger", onclick: () => act(() => API.post(`/api/projects/${pid}/cancel`), "Cancelled") }, "■ Cancel"));
+    if (P.episode_list.some((e) => e.film)) ctl.append(window.shareButton(pid, P));
     if (P.bible && s !== "refused") ctl.append(h("a", { href: `#/p/${pid}/episodes` }, h("button", { class: s === "done" ? "primary" : "" }, "＋ New episode")));
     header.append(
       h("div", { class: "page-head" }, h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, h("span", { class: "badge acc" }, "Series"), statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),
@@ -70,6 +71,15 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
     const inp = h("input", { type: "file", accept: "image/*", class: "hidden", onchange: async (e) => { const f = e.target.files[0]; if (!f) return; P = await act(() => API.upload(url, f), "Uploaded"); draw(); } });
     return h("label", { class: "btn sm" }, label, inp);
   }
+  // hashtags of the series: a channel that posts its episodes puts them in the caption, description and tags
+  function hashtagCard() {
+    let tags = (P.hashtags || []).join(" ");
+    const count = h("span", { class: "muted small" }, `${(P.hashtags || []).length} of 30`);
+    return h("div", { class: "card" }, h("h3", {}, "Hashtags for posting"),
+      h("p", { class: "muted small" }, "Every episode a channel posts gets these: in the Instagram caption, the YouTube description (the first three show above the title) and the YouTube tags. Separate them with spaces."),
+      h("div", { class: "row" }, h("input", { type: "text", class: "grow", value: tags, placeholder: "#Gaming #CarStunts #Shorts", oninput: (e) => { tags = e.target.value; count.textContent = `${tags.split(/\s+/).filter(Boolean).length} of 30`; } }), count,
+        h("button", { class: "primary", onclick: async () => { const r = await act(() => API.patch(`/api/projects/${pid}`, { hashtags: tags }), "Hashtags saved"); if (r) { P = r; draw(); } } }, "Save")));
+  }
   function castTab() {
     if (!P.bible) return h("div", { class: "empty" }, "The cast appears once the series bible is written.");
     const b = clone(P.bible);
@@ -92,8 +102,15 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
           ? [h("div", { class: "grid g2" }, field("Name", txt(it.name, (v) => { it.name = v; mark(); })), field("Age", num(it.age, (v) => { it.age = v; mark(); }, { min: 0 }))),
             field("Look (face, hair, build)", area(it.description, (v) => { it.description = v; mark(); }, { rows: 3 })),
             field("Wardrobe", area(it.wardrobe, (v) => { it.wardrobe = v; mark(); }, { rows: 2 })),
-            field("Voice", txt(it.voice, (v) => { it.voice = v; mark(); }))]
-          : [field("Name", txt(it.name, (v) => { it.name = v; mark(); })), field("Description", area(it.description, (v) => { it.description = v; mark(); }, { rows: 3 }))];
+            h("div", { title: "an animal or other non-human character: its picture shows the whole body instead of a face close-up" }, chk("animal / creature", !!it.creature, (v) => { it.creature = v; mark(); })),
+            field("Voice", txt(it.voice, (v) => { it.voice = v; mark(); })),
+            saved ? voiceBox({ pid, P, cid: it.id, name: it.name, onDone: (r) => { P = r; draw(); } }) : null]
+          : [field("Name", txt(it.name, (v) => { it.name = v; mark(); })), field("Description", area(it.description, (v) => { it.description = v; mark(); }, { rows: 3 })),
+            saved && P.refs[`${key}~rev`] ? h("div", { class: "row", style: { gap: "8px", alignItems: "center" } },
+              h("img", { src: fileUrl(P.refs[`${key}~rev`].file), title: "seen from the opposite side (for reverse shots): click to enlarge", style: { height: "54px", borderRadius: "4px", cursor: "zoom-in" }, onclick: () => lightbox(fileUrl(P.refs[`${key}~rev`].file)) }),
+              h("div", { class: "small muted grow" }, "Other side"),
+              h("button", { class: "sm", onclick: () => act(() => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key + "~rev")}/regenerate`, {}), "Queued") }, "↻"),
+              uploadBtn(`/api/projects/${pid}/refs/${encodeURIComponent(key + "~rev")}/upload`, "↑")) : null];
         g.append(h("div", { class: "media" },
           h("div", { class: `pic ${kind === "character" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, saved ? "not made yet" : "save to make it"),
             h("div", { class: "over" }, h("span", { class: "badge" }, it.id), it.introduced_in ? h("span", { class: "badge info", title: "added by this episode" }, `from ${it.introduced_in.replace(`${pid}-`, "").toUpperCase()}`) : null,
@@ -110,7 +127,7 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
     function newId(prefix, list) { let n = list.length + 1; while (list.some((x) => x.id === `${prefix}${n}`)) n++; return `${prefix}${n}`; }
     function redraw() {
       box.innerHTML = "";
-      box.append(
+      box.append(hashtagCard(),
         h("div", { class: "card" }, h("div", { class: "grid g3" }, field("Series title", txt(b.title, (v) => { b.title = v; mark(); })), field("Logline", txt(b.logline, (v) => { b.logline = v; mark(); })),
           field("Visual style (every episode)", area(b.style, (v) => { b.style = v; mark(); }, { rows: 2 })))),
         h("div", { class: "notice", style: { margin: "10px 0" } }, "Every episode uses these people and places with exactly these pictures. Episodes copy a picture when they're made, so changing one here changes only the episodes still before their keyframes. New people and places an episode adds join here once its keyframes are approved."),
@@ -134,7 +151,8 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
           h("div", { class: "small muted" }, `${e.state.stage || ""} · ${e.state.message || e.state.error || ""}`.slice(0, 110)),
           h("div", { class: "small faint" }, ago(e.updated)))));
     }
-    const form = { input_kind: "hint", text: "", title: "", notes: "", run_mode: "pause_after_keyframes", render: { target_length_s: P.render.target_length_s } };
+    const form = { input_kind: "hint", text: "", title: "", notes: "", run_mode: "pause_after_keyframes", render: { target_length_s: P.render.target_length_s, length_mode: P.render.length_mode || "fixed", max_film_length_s: P.render.max_film_length_s || 0 } };
+    const lenIn = num(form.render.length_mode === "auto" ? form.render.max_film_length_s : form.render.target_length_s, (v) => { if (form.render.length_mode === "auto") form.render.max_film_length_s = v; else form.render.target_length_s = v; }, { min: 0, step: 5 });
     const text = area("", (v) => (form.text = v), { rows: 6, placeholder: "What happens in this episode — a few words, or the whole story…" });
     text.addEventListener("input", () => (form.text = text.value));
     const n = P.episode_list.length + 1;
@@ -146,7 +164,7 @@ window.renderSeries = async function renderSeries(main, pid, tab, P, comfy) {
       text,
       h("div", { class: "grid g3", style: { marginTop: "10px" } },
         field("Title (optional)", txt("", (v) => (form.title = v), { placeholder: "the agent chooses one" }), `saved as “${P.title || "Series"} – E${String(n).padStart(2, "0")} – <Title>.mp4”`),
-        field("Length (seconds)", num(form.render.target_length_s, (v) => (form.render.target_length_s = v), { min: 5, step: 5 })),
+        field("Length", h("div", { class: "row" }, segmented([["fixed", "Set it"], ["auto", "Writer decides"]], form.render.length_mode, (v) => { form.render.length_mode = v; lenIn.placeholder = v === "auto" ? "limit (0 = none)" : ""; lenIn.value = v === "auto" ? form.render.max_film_length_s : form.render.target_length_s; }), lenIn), "seconds; with “Writer decides” the number is a limit (0 = none)"),
         field("Run mode", sel([["autonomous", "Autonomous"], ["pause_after_keyframes", "Pause after keyframes"], ["pause_after_plan_and_keyframes", "Pause after plan and keyframes"]], form.run_mode, (v) => (form.run_mode = v)))),
       field("Episode notes (optional)", area("", (v) => (form.notes = v), { rows: 2, placeholder: "added after the series notes, for this episode only" })),
       h("div", { class: "muted small" }, "The episode knows the series cast, places and style, and the earlier episodes. It may add new people or places; they join the series once you approve its keyframes."),

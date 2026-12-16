@@ -9,6 +9,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import threading
 from pathlib import Path
 
@@ -75,6 +76,18 @@ H3_UNET = "minimax_h3_ref2va_pruned_int8_convrot.safetensors"
 H3_TURBO = "minimax/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
 QWEN_QMA = "qwen-image-2.1/qwen-image-2.1-qma-camera-angles.safetensors"
 QWEN_TURBO = "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors"
+IDEOGRAM_UNET = "ideogram_4.6_int8_convrot.safetensors"
+IDEOGRAM_MAGIC = "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors"
+
+
+def default_edit_models() -> dict:
+    """Image edits (paint, describe, zoom, panorama): Ideogram 4.6 Dev or the keyframe model (Qwen Image 2.1)."""
+    return {"engine": "ideogram",          # ideogram | qwen
+            "unet": IDEOGRAM_UNET, "clip": "qwen3vl_8b_int8_convrot.safetensors", "clip_type": "ideogram4",
+            "vae": "flux2-vae.safetensors", "magic_lora": IDEOGRAM_MAGIC,
+            "magic_prompt": True,           # the magic prompt LoRA writes the JSON edit caption (off = our own JSON)
+            "steps": 12, "snapback": True, "loras": [],
+            "panorama_width": 2048}         # the 360 panorama is panorama_width x panorama_width/2
 
 
 def default_render() -> dict:
@@ -90,6 +103,23 @@ def default_render() -> dict:
         "ref_image_size": "match",      # match | max
         "seed_mode": "fixed", "base_seed": 1234,
         "target_length_s": 60, "shot_length_s": 5.0, "max_shot_length_s": 10.0,
+        "length_mode": "auto",          # auto = the writer chooses the film and shot lengths; fixed = target_length_s
+        "max_film_length_s": 0,         # auto mode: a cap on the whole film (0 = none)
+        "end_state": True,              # the plan stores each person's state at the end of every shot (blocking_end)
+        "clip_refs": "shot",            # H3 gets the pictures of everyone in the shot, the place and the props (off = none)
+        "mid_frames": True,
+        "location_views": 2,            # 2 = every place also gets a picture from the opposite side, for reverse shots
+                                        # (1 = one picture; also what a project without the key does)
+        "voice_refs": "auto",           # auto = keep a voice sample per speaker from their first solo line and give it to H3
+                                        # in every later clip where they speak | off (also what a project without the key does)
+        "speech_rate_s_per_word": 0.28, # talking shots are sized from their words (0 = no check; older projects: none)
+        "ref_look_only": True,
+        "character_sheet": "face",      # face = a face close-up; the prompts say the body, height and clothes |
+                                        # outfit = full body in the usual outfit (also what a project without the key does)
+        "lock_end_state": True,         # clothes change in a shot: paint its last frame in the end state and lock it
+        "attire_boost": True,           # a keyframe whose clothes differ from the sheets: clothes first, real CFG, removed garments in the negative          # character sheets take only the film style's look, not objects it names             # paint and lock a shot's mid_keyframe (a set moment inside the shot)
+        "reveal_fix": "end_keyframe",   # a face revealed mid-shot: refs = give H3 the sheet; end_keyframe = also paint
+                                        # the last frame and render first-to-last (fl2va)
         "clip_mode": "auto",
         # one Qwen keyframe per scene: later shots continue from the previous clip (see render.shot_start)
         "keyframe_mode": "scene",       # scene | shot (shot = a keyframe for every shot, as before)
@@ -107,7 +137,8 @@ def default_render() -> dict:
                          "low quality, watermark, text, logo, duplicate person",
         "keyframe_candidates": 1,
         # shots where people touch: bodies fuse unless the model has real CFG, enough steps and several tries
-        "contact_boost": True, "contact_cfg": 3.0, "contact_steps": 20, "contact_candidates": 3,
+        "contact_boost": True, "contact_cfg": 3.0, "contact_steps": 20,
+        "contact_candidates": 0,        # 0 = as many as keyframe_candidates (older projects stored 3)
         "contact_negative": "fused bodies, merged torsos, conjoined, extra limbs, missing limbs, extra arms, "
                             "extra legs, extra heads, tangled limbs, limbs without owner",
         "audio": "keep",                # keep | mute | music
@@ -115,6 +146,8 @@ def default_render() -> dict:
         "output_resize": "none",        # none | 1080p | 4k
         "codec": "libx264", "crf": 18,
         "transition": "cut", "crossfade_s": 0.5,
+        "smooth_joins": True,           # fade the sound across quiet chained joins (ambience only); off = plain joins
+        "subtitles": True,              # write <Title>.srt next to the film from the planned lines and narration
         "title_card": False, "title_card_s": 2.5,
     }
 
@@ -124,11 +157,21 @@ QUALITY_PRESETS = {
               "qwen_cfg": 1.0, "qwen_turbo": True, "keyframe_size": "pass1", "quality": "draft"},
     "final": {k: default_render()[k] for k in ("pass1_resolution", "pass1_steps", "pass2_enabled", "qwen_steps",
                                                 "qwen_cfg", "qwen_turbo", "keyframe_size")} | {"quality": "final"},
+    # "channel": the kids' channel look, the same output as the legacy 2-pass renderer (544x960 pass 1, 25 steps, no LoRA;
+    # pass 2 at twice the size = 1088x1920, 4 steps, denoise 0.35) plus the new flow's extras: scene keyframes with
+    # chained clips, 2 keyframe candidates (the vision reviewer redoes bad ones), full Qwen steps/CFG (no turbo LoRA).
+    "channel": {"quality": "channel", "orientation": "9:16", "pass1_resolution": "544p", "pass1_steps": 25,
+                "pass2_enabled": True, "pass2_scale": 2.0, "pass2_steps": 4, "pass2_denoise": 0.35,
+                "output_resize": "none", "crf": 18,
+                "qwen_steps": 30, "qwen_cfg": 4.0, "qwen_turbo": False, "keyframe_size": "auto", "keyframe_candidates": 2,
+                "keyframe_mode": "scene", "length_mode": "auto", "max_shot_length_s": 8, "max_film_length_s": 75,
+                "pace": "fast", "end_state": True, "clip_refs": "shot", "mid_frames": True, "reveal_fix": "end_keyframe",
+                "character_sheet": "outfit"},
 }
 
 
 def _image_models() -> dict:
-    return {"unet": QWEN_UNET, "clip": "qwen3vl_8b_bf16.safetensors", "clip_type": "qwen_image",
+    return {"unet": QWEN_UNET, "clip": "qwen3vl_8b_int8_convrot.safetensors", "clip_type": "qwen_image",
             "vae": "qwen_image_2.1_vae_bf16.safetensors", "loras": []}
 
 
@@ -155,13 +198,14 @@ def default_models(env: dict | None = None) -> dict:
         "character": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
         "location": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
         "keyframe": _image_models() | {"unet": env.get("QWEN_UNET") or QWEN_UNET},
-        "video_pass1": {"unet": h3_unet, "clip": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "clip_type": "minimax",
+        "video_pass1": {"unet": h3_unet, "clip": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors", "clip_type": "minimax",
                         "vae": "minimax_h3_video_vae_fp16.safetensors",
                         "audio_vae": "minimax_h3_audio_vae_fp32.safetensors", "loras": []},
         "video_pass2": {"unet": h3_unet, "upscaler": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
                         "loras": [{"name": H3_TURBO, "strength": 1.0, "enabled": True}]},
         "qwen_turbo_lora": {"name": QWEN_TURBO, "strength": 1.0},
         "reangle_lora": {"name": QWEN_QMA, "strength": 1.0},   # Qwen Image 2.1 multi-camera-angle LoRA, trigger <qma>
+        "edit": default_edit_models(),
         # sound: voice separation (dialogue-only / effects-only), generated sound effects, narration voices
         "sound": {"separator": "MelBandRoformer_fp16.safetensors",
                   "sfx_model": "mmaudio_large_44k_v2_fp16.safetensors",
@@ -201,7 +245,14 @@ def default_settings(env: dict | None = None) -> dict:
                              "headers": env.get("LLM_CLOUD_HEADERS") or env.get("CLOUD_LLM_HEADERS", "")}
     for prof in profiles.values():
         prof.setdefault("headers", "")
-    if profiles["claude"]["api_key"]:
+        prof.setdefault("fallback", "")
+    # Claude counts even without an API key: the claude_code provider uses the `claude` CLI login,
+    # and a machine with the CLI on PATH can always reach it. Otherwise a .env cloud key would
+    # make every fresh install default its planner to the cloud profile.
+    claude_ok = (bool(profiles["claude"]["api_key"])
+                 or profiles["claude"].get("provider") == "claude_code"
+                 or bool(shutil.which("claude")))
+    if claude_ok:
         planner = "claude"
     elif "cloud" in profiles and profiles["cloud"]["api_key"]:
         planner = "cloud"
@@ -225,7 +276,8 @@ def default_settings(env: dict | None = None) -> dict:
         "previews": {"enabled": True, "max_resolution": 640, "preview_frames": 8, "preview_fps": 8,
                      "jpeg_quality": 80},
         "agent": {"run_mode": "pause_after_keyframes", "review_keyframes": True, "max_redo": 2,
-                  "hint_words": 120, "min_free_disk_gb": 30, "min_free_ram_gb": 8},
+                  "hint_words": 120, "min_free_disk_gb": 30, "min_free_ram_gb": 8,
+                  "story_check": "off"},     # after_film: the reviewer watches the finished film without the plan
         "dashboard": {"host": env.get("DASHBOARD_HOST") or "127.0.0.1",
                       "port": int(_num(env.get("DASHBOARD_PORT"), 8620, int)),
                       "token": env.get("DASHBOARD_TOKEN", "")},
@@ -348,7 +400,7 @@ def api_key(profile: dict) -> str:
 
 # ----------------------------------------------------------------------------------------------- prompt files
 PROMPT_NAMES = ("planner", "shot_prompt_guide", "reviewer", "hint", "content_check", "director", "fix_planner",
-                "series")
+                "series", "story_check")
 
 
 def prompt_text(name: str) -> str:

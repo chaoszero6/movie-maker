@@ -27,7 +27,7 @@ def plan():
 
 def base(tmp_path, **render):
     s = config.load()
-    r = config.default_render() | {"keyframe_mode": "scene"} | render
+    r = config.default_render() | {"keyframe_mode": "scene", "clip_refs": "off", "character_sheet": "outfit"} | render
     return plan(), s, {"render": r, "models": s["models"], "refs": {}, "shots": {}, "title": "T", "previews": {},
                        "seed_offsets": {}, "rating": "adult"}
 
@@ -127,7 +127,7 @@ def test_make_clips_chains_in_film_order(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "PROJECTS", tmp_path / "projects")
     s = config.load()
     p = new_project(title="T", input_kind="story", text="x", notes="", run_mode="autonomous",
-                    render=config.default_render() | {"keyframe_mode": "scene", "pass2_enabled": False}, models=s["models"],
+                    render=config.default_render() | {"keyframe_mode": "scene", "pass2_enabled": False, "clip_refs": "off"}, models=s["models"],
                     llm={"planner": "local"}, settings=s)
     pl = plan()
     p.write_plan(pl)

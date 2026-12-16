@@ -124,7 +124,7 @@ def test_edit_endpoint_validation(env, tmp_path):
 
 def test_runner_adds_a_pinned_candidate(env, tmp_path, monkeypatch):
     c, p, _ = env
-    c.post(f"/api/projects/{p.id}/images/edit", data={"target": "keyframe:a1", "kind": "zoom_in"})
+    c.post(f"/api/projects/{p.id}/images/edit", data={"target": "keyframe:a1", "kind": "zoom_in", "engine": "qwen"})
     seen = {}
 
     def fake_edit(comfy, **kw):

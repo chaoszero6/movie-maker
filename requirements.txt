@@ -8,3 +8,4 @@ openai>=3.65
 python-multipart>=0.0.9
 pillow>=10
 pytest>=8
+numpy>=1.26

@@ -1,0 +1,13 @@
+[Unit]
+Description=Haha Kids Tamil weekend 12:35 post: the day's second film to Instagram, YouTube and Pinterest, Discord update, one-off Home Assistant webhook, power off
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=HOME=/root
+Environment=POST_SLOT=noon
+WorkingDirectory=/root/temp/movie-maker/data/channel
+ExecStart=/bin/bash /root/temp/movie-maker/channel/jobs/daily/post_evening.sh
+TimeoutStartSec=infinity

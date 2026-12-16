@@ -1,0 +1,12 @@
+[Unit]
+Description=Haha Kids Tamil evening post: today's film to Instagram, YouTube and Pinterest, notify Home Assistant, power off
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Environment=HOME=/root
+WorkingDirectory=/root/temp/movie-maker/data/channel
+ExecStart=/bin/bash /root/temp/movie-maker/channel/jobs/daily/post_evening.sh
+TimeoutStartSec=infinity

@@ -23,11 +23,11 @@ from typing import Callable, Optional
 
 from . import guides as G
 from . import assemble as asm
-from . import config, poses, rating, resources, series as SR, sound, workflows
+from . import config, dialogue, poses, rating, resources, series as SR, sound, subtitles, workflows
 from .comfy import Cancelled, Comfy, ComfyError
 from .gpu import GPUBusy, Manager, session
-from .keyframes import (GraphRefused, edit_job, edit_prompt, blocking_text, character_prompt, is_contact, image_job, keyframe_prompt, keyframe_refs,
-                        location_prompt)
+from .keyframes import (GraphRefused, edit_job, edit_prompt, ideogram_job, ideogram_prompt, blocking_text, character_prompt, is_contact, image_job, keyframe_prompt, keyframe_refs,
+                        location_prompt, reverse_location_prompt, REV, end_keyframe_prompt, end_text, face_sheet, prop_prompt, reveals, changed_clothes)
 from .llm import LLMAborted, LLMError, LLMRefused, client
 from .planner import Guides, make_plan, needs_story, required_block, write_series_bible, write_story
 from .project import Project, film_filename, file_hash, sig, unique_path
@@ -35,9 +35,9 @@ from .resources import ResourceLow
 
 log = logging.getLogger("moviemaker.agent")
 from .render import (clip_job, clip_mode, next_shot, patch_job, poster, ref2va_prompt, shot_start,
-                     video_cast_prompt)
+                     video_cast_prompt, voice_prompt)
 from .reviewer import Op, classify, director, review_keyframe
-from .schema import CameraAngle, Plan, Shot, frames_for, plan_problems
+from .schema import CameraAngle, Plan, Shot, end_blocking, frames_for, plan_problems
 
 Emit = Callable[[str, str, dict], None]   # (project id, kind, data)
 
@@ -84,6 +84,30 @@ def stage_models(data: dict, stage: str, shot: Shot | None = None, once: dict | 
     return m
 
 
+def _grey_left(picture: Path, mask: Path | None) -> float:
+    """The share of the mask's white area that is still the plain grey (128) the repaint was given."""
+    if mask is None or not picture.is_file():
+        return 0.0
+    import numpy as np
+    from PIL import Image
+    with Image.open(picture) as im, Image.open(mask) as mk:
+        a = np.asarray(im.convert("RGB"), dtype=np.int16)
+        m = np.asarray(mk.convert("L").resize(im.size)) > 127
+    if not m.any():
+        return 0.0
+    return float((np.abs(a - 128).max(axis=2) < 6)[m].mean())
+
+
+def edit_models(data: dict, settings: dict) -> dict:
+    """The image-edit engine and its models: the project's own (films made since it existed) over Settings."""
+    m = copy.deepcopy(settings.get("models", {}).get("edit") or config.default_edit_models())
+    for k, v in (data.get("models", {}).get("edit") or {}).items():
+        m[k] = copy.deepcopy(v)
+    for k, v in config.default_edit_models().items():
+        m.setdefault(k, v)
+    return m
+
+
 def _image_extra_loras(data: dict) -> list[dict]:
     if data["render"].get("qwen_turbo"):
         t = data["models"].get("qwen_turbo_lora") or {}
@@ -123,6 +147,11 @@ def _qwen(r: dict) -> tuple:
             r.get("qwen_scheduler", "simple"), int(r.get("qwen_ref_resolution", 1024)))
 
 
+def face_sheets(r: dict) -> bool:
+    """The sheets are face close-ups; the prompts say the body and the clothes (a project without the key: no)."""
+    return r.get("character_sheet") == "face"
+
+
 def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
     """The character sheets and location plates a plan (or a series bible) needs: key -> spec."""
     r = data["render"]
@@ -132,15 +161,19 @@ def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | N
     neg = r.get("qwen_negative", "")
     q = _qwen(r)
     extra = _image_extra_loras(data)
-    for kind, items in (("character", plan.characters), ("location", plan.locations)):
+    for kind, items in (("character", plan.characters), ("location", plan.locations),
+                        ("prop", getattr(plan, "props", []))):
         for it in items:
             key = f"{kind}:{it.id}"
             o = once.get(key, {})
-            models = stage_models(data, kind, once=o.get("models"))
-            prompt = (character_prompt(plan, it, int(r.get("prompt_rev", 1))) if kind == "character"
-                      else location_prompt(plan, it))
+            stage = "location" if kind == "prop" else kind          # an object is painted with the place models
+            models = stage_models(data, stage, once=o.get("models"))
+            prompt = (character_prompt(plan, it, int(r.get("prompt_rev", 1)), bool(r.get("ref_look_only")),
+                                       face_sheets(r))
+                      if kind == "character"
+                      else location_prompt(plan, it) if kind == "location" else prop_prompt(plan, it))
             prompt = "\n".join(x for x in (prompt, _triggers(models["loras"] + extra, lib)) if x)
-            size = (1024, 1024) if kind == "character" else workflows.keyframe_size(r)
+            size = (1024, 1024) if kind in ("character", "prop") else workflows.keyframe_size(r)
             seed, seed_sig = _seed(data, key)
             spec = {"key": key, "kind": kind, "id": it.id, "label": it.name, "prompt": prompt, "models": models,
                     "extra_loras": extra, "size": size, "seed": seed, "q": q, "negative": neg}
@@ -150,7 +183,39 @@ def ref_specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | N
             spec["current"] = is_current(entry, spec, pdir)
             spec["dep"] = _dep_sig(entry, spec, pdir)
             out[key] = spec
+            if kind == "location" and int(r.get("location_views", 1) or 1) >= 2:
+                out[key + REV] = _reverse_spec(data, it, spec, pdir, once)
     return out
+
+
+def _reverse_spec(data: dict, loc, front: dict, pdir: Path, once: dict) -> dict:
+    """A place's second picture: its first one turned round (Qwen multi-angle LoRA), made right after it. It follows
+    the first picture's signature, and also its file when that one was uploaded, edited or picked by hand."""
+    r = data["render"]
+    key = front["key"] + REV
+    models = stage_models(data, "location", once=once.get(key, {}).get("models"))
+    lora = data["models"].get("reangle_lora") or {}
+    if lora.get("name"):
+        models = dict(models, loras=list(models["loras"]) + [{"name": lora["name"], "enabled": True,
+                                                              "strength": float(lora.get("strength", 1.0))}])
+    q = _qwen(r)
+    turbo = bool(r.get("qwen_turbo"))
+    kq = q if turbo else (int(r.get("reangle_steps", 30)), float(r.get("reangle_cfg", 3.0)), "euler", "simple", q[4])
+    kextra = _image_extra_loras(data) if turbo else []
+    fe = data["refs"].get(front["key"]) or {}
+    by_hand = (fe.get("pinned") or fe.get("user") or fe.get("series")) and is_current(fe, front, pdir)
+    fdep = front["dep"] + (f"|{fe.get('file')}" if by_hand else "")
+    prompt = reverse_location_prompt(loc)
+    seed, seed_sig = _seed(data, key)
+    spec = {"key": key, "kind": "location", "id": loc.id, "label": f"{loc.name}, seen from the other side",
+            "prompt": prompt, "models": models, "extra_loras": kextra, "size": front["size"], "seed": seed, "q": kq,
+            "negative": front["negative"], "from_ref": front["key"]}
+    spec["sig"] = sig("ref-rev", prompt, fdep, models, kextra, front["size"], kq, front["negative"], seed_sig)
+    spec["hard"] = sig(front["size"])
+    entry = data["refs"].get(key)
+    spec["current"] = is_current(entry, spec, pdir)
+    spec["dep"] = _dep_sig(entry, spec, pdir)
+    return spec
 
 
 def _chain_dep(out: dict, data: dict, prev_id: str, what: str) -> str:
@@ -162,6 +227,121 @@ def _chain_dep(out: dict, data: dict, prev_id: str, what: str) -> str:
     if spec["current"] and (entry.get(what) or {}).get("hash"):
         return entry[what]["hash"]
     return "pending:" + spec["sig"]
+
+
+END = "~end"           # d["shots"][sid + END] holds a shot's painted LAST frame (keyframe target keyframe:<sid>~end)
+MID = "~mid"           # d["shots"][sid + MID]: a painted frame locked inside the shot at shot.mid_keyframe.at_s
+
+
+def _wants_mid_frame(r: dict, scene, shot: Shot, kmode: str) -> bool:
+    """mid_frames on, the plan asks for one, and the shot is rendered from its own keyframe or the previous clip."""
+    return bool(r.get("mid_frames") and shot.mid_keyframe and shot.mid_keyframe.prompt.strip()
+                and shot_start(scene, shot, kmode) != "cut" and shot.overrides.mode in (None, "i2va", "fl2va"))
+
+
+def _wants_end_frame(r: dict, plan: Plan, scene, shot: Shot, kmode: str) -> bool:
+    """A face comes into view during the shot and the project paints the last frame too (reveal_fix=end_keyframe):
+    for a shot that starts on its own keyframe and is rendered from it (i2va), or one that continues the previous
+    clip (chain: the painted frame is pinned as its last frame)."""
+    start = shot_start(scene, shot, kmode)
+    mode = shot.overrides.mode or ("i2va" if kmode == "scene" else clip_mode(plan, scene, shot, r.get("clip_mode", "auto")))
+    if shot.overrides.end_frame is False:
+        return False
+    if start != "continue" and mode != "i2va":
+        return False
+    if shot.overrides.end_frame:
+        return True
+    if r.get("lock_end_state") and clothes_change(shot):      # the clip must arrive at the end state
+        return True
+    if r.get("reveal_fix") != "end_keyframe" or start == "cut":
+        return False
+    return bool(reveals(plan, shot))
+
+
+def _sheds(plan: Plan, shot: Shot) -> bool:
+    """Someone wears a garment at the start of the shot that is off by its end."""
+    from .keyframes import removed_garments
+    start = {b.character: b.attire for b in shot.blocking}
+    for b in shot.blocking_end:
+        c = plan.character(b.character)
+        if c and b.attire.strip():
+            if set(removed_garments(c, b.attire)) - set(removed_garments(c, start.get(b.character, ""))):
+                return True
+    return False
+
+
+def clothes_change(shot: Shot) -> bool:
+    """Someone's clothes change during the shot (their end attire differs from their start)."""
+    from .schema import _same
+    start = {b.character: b.attire.strip() for b in shot.blocking}
+    for b in shot.blocking_end:
+        a, e = start.get(b.character, ""), b.attire.strip()
+        if e and (not a or not _same(a, e, True)):
+            return True
+    return False
+
+
+def _end_spec(data: dict, plan: Plan, scene, shot: Shot, start: dict, out: dict, pdir: Path, lib: dict,
+              n: int, which: str = END) -> dict:
+    """The painted last frame of a reveal shot (or its middle frame, which=MID): the start keyframe's models and
+    settings, the end state's blocking, and the start keyframe itself as the last reference picture."""
+    target = f"keyframe:{shot.id}{which}"
+    st = data["shots"].get(shot.id + which, {})
+    at = shot.mid_keyframe.at_s if which == MID else None
+    base = shot.mid_keyframe.prompt.strip() if which == MID else end_text(shot)
+    fix = st.get("fix") or {}
+    text = fix["prompt"] if fix.get("for") == _h(base) else base
+    own = start["shot"] == shot.id          # else a shot that continues the clip of an earlier keyframe
+    r = data["render"]
+    # a garment that comes off during the shot: the earlier frame still shows it and the image model copies it back,
+    # so the frame is left out (the location picture keeps the place)
+    shed = False        # leaving the frame out was tried: the sheet's usual outfit then came back, which is worse
+    refs = keyframe_refs(plan, scene, shot) + ([] if shed else [(
+        f"keyframe:{start['shot']}", "the first frame of this shot" if own else "an earlier frame of this scene")])
+    prompt = end_keyframe_prompt(plan, scene, shot, text, _triggers(start["models"]["loras"] + start["extra_loras"], lib),
+                                 int(r.get("prompt_rev", 1)), same_shot=own, at_s=at,
+                                 clothes_first=bool(r.get("attire_boost")), with_frame=not shed,
+                                 face_only=face_sheets(r))
+    seed, seed_sig = _seed(data, target)
+    spec = dict(start, key=target, shot=shot.id + which, prompt=prompt, text=text, refs=refs, seed=seed,
+                candidates=n, pose=None)
+    gone = [g for _, _, gs in changed_clothes(plan, shot, end_blocking(shot) if which == END else shot.blocking)
+            for g in gs]
+    if r.get("attire_boost") and gone:     # clothes removed by then: real CFG so the removed garments stay off
+        spec["q"] = (max(start["q"][0], int(r.get("contact_steps", 20))),
+                     max(start["q"][1], float(r.get("contact_cfg", 3.0))), *start["q"][2:])
+        turbo = (data["models"].get("qwen_turbo_lora") or {}).get("name")
+        spec["extra_loras"] = [l for l in start["extra_loras"] if l["name"] != turbo]
+        spec["negative"] = ", ".join(x for x in (start["negative"], ", ".join(dict.fromkeys(gone))) if x)
+    spec["sig"] = sig("kf-end" if which == END else "kf-mid", prompt,
+                      [out["refs"][k]["dep"] for k, _ in (refs if shed else refs[:-1])],
+                      start["dep"], start["models"], spec["extra_loras"], start["size"], spec["q"], spec["negative"],
+                      seed_sig, n)
+    entry = st.get("keyframe")
+    spec["current"] = is_current(entry, spec, pdir)
+    spec["dep"] = _dep_sig(entry, spec, pdir, with_file=True)
+    return spec
+
+
+def _dress_labels(plan: Plan, shot: Shot, refs: list[tuple[str, str]], face_only: bool = False) -> list[str]:
+    """Labels for H3's reference pictures. A person whose clothes in this shot differ from their usual wardrobe
+    (attire at the start or the end) gets 'face, hair and body only': their sheet shows the usual outfit, and the
+    prompt's 'At the start / At the end … wearing' lines decide what they wear.
+    A face sheet has no body or clothes at all: 'face and hair only'."""
+    changed = {b.character for b in list(shot.blocking) + list(shot.blocking_end) if b.attire.strip()}
+    faces = {f"character:{c.id}" for c in plan.characters if face_sheet(c, face_only)}
+    return [f"{lbl}'s face (take only the face, skin tone and hair from this picture; {lbl}'s body and clothes are as "
+            f"written below)" if k in faces else f"{lbl} (take only the face, hair and body from this picture; the clothes in it are not what "
+            f"{lbl} wears in this shot)" if k.startswith("character:") and k.split(":", 1)[1] in changed else lbl
+            for k, lbl in refs]
+
+
+def _merge_refs(*lists: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Reference pictures for H3, in order, each once, at most 9 (its limit)."""
+    out: list[tuple[str, str]] = []
+    for items in lists:
+        out += [x for x in items if x not in out]
+    return out[:9]
 
 
 def _chain_refs(plan: Plan, shot: Shot, prev: Shot, r: dict) -> list[tuple[str, str]]:
@@ -203,22 +383,74 @@ def _reangle_spec(data: dict, plan: Plan, shot: Shot, prev: Shot, out: dict, ksi
     return spec
 
 
+def film_cuts(data: dict, plan: Plan) -> tuple[list[str], dict[str, list[list[int]]]]:
+    """What the review left out of the film (project.json `cuts`): whole shots, and stretches of clips as
+    {shot: [[first, last] clip frames]}. Unknown shots are ignored; at least one shot always stays."""
+    c = data.get("cuts") or {}
+    ids = [s.id for _, s in plan.shots()]
+    shots = [s for s in ids if s in set(c.get("shots") or [])]
+    if len(shots) >= len(ids):
+        shots = shots[:-1]
+    ranges: dict[str, list[list[int]]] = {}
+    for r in c.get("ranges") or []:
+        if r.get("shot") in ids and r["shot"] not in shots:
+            ranges.setdefault(r["shot"], []).append([int(r["a"]), int(r["b"])])
+    return shots, ranges
+
+
+def usable_voices(data: dict, pdir: Path) -> dict:
+    """{character id: voice entry} for the voice samples whose files exist (project.json `voices`)."""
+    return {cid: v for cid, v in (data.get("voices") or {}).items()
+            if isinstance(v, dict) and v.get("file") and (pdir / v["file"]).is_file()}
+
+
+def shot_voices(data: dict, plan: Plan, shot: Shot, pdir: Path) -> list[str]:
+    """Who gets their voice sample in this shot's clip (up to 3, H3's limit): the shot's speakers that have one,
+    with render.voice_refs 'auto'. Never the clip a sample was cut from, nor a clip before it in the film (it was
+    rendered without the sample, and must not go stale because a later clip gave one)."""
+    if data["render"].get("voice_refs", "off") != "auto":
+        return []
+    voices = usable_voices(data, pdir)
+    order = {s.id: i for i, (_, s) in enumerate(plan.shots())}
+    out = []
+    for cid in dialogue.speakers(plan, shot):
+        v = voices.get(cid)
+        src = (v or {}).get("shot")
+        if v and plan.character(cid) and (not src or src not in order or order[src] < order[shot.id]):
+            out.append(cid)
+    return out[:3]
+
+
 def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None = None) -> dict:
     """Everything the film needs, with signatures and whether the stored output is current."""
     r = data["render"]
     lib = settings.get("lora_library", {})
     once = once or {}
+    if int(r.get("location_views", 1) or 1) < 2 and any(s.reverse_view for _, s in plan.shots()):
+        plan = plan.model_copy(deep=True)       # no second pictures of the places: reverse shots use the first
+        for _, s in plan.shots():
+            s.reverse_view = False
     out = {"refs": ref_specs(data, plan, settings, pdir, once), "keyframes": {}, "reangles": {}, "clips": {},
            "film": None}
     kmode = r.get("keyframe_mode", "shot")
+    face_only = face_sheets(r)
     neg = r.get("qwen_negative", "")
     q = _qwen(r)
     extra = _image_extra_loras(data)
 
     # -- keyframes
     ksize = workflows.keyframe_size(r)
+    last_kf = None                    # the latest keyframe spec of the current scene
     for scene, shot in plan.shots():
+        if scene.shots[0].id == shot.id:
+            last_kf = None
         if shot_start(scene, shot, kmode) != "keyframe":     # continues or cuts from the previous clip
+            if last_kf and _wants_mid_frame(r, scene, shot, kmode):
+                out["keyframes"][shot.id + MID] = _end_spec(data, plan, scene, shot, last_kf, out, pdir, lib,
+                                                            last_kf["candidates"], MID)
+            if last_kf and _wants_end_frame(r, plan, scene, shot, kmode):
+                out["keyframes"][shot.id + END] = _end_spec(data, plan, scene, shot, last_kf, out, pdir, lib,
+                                                            last_kf["candidates"])
             continue
         target = f"keyframe:{shot.id}"
         o = once.get(target, {})
@@ -227,7 +459,7 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
         fix = st.get("fix") or {}
         text = fix["prompt"] if fix.get("for") == _h(shot.keyframe_prompt) else shot.keyframe_prompt
         refs = keyframe_refs(plan, scene, shot)
-        rev = int(r.get("prompt_rev", 1))
+        rev = max(int(r.get("prompt_rev", 1)), 3 if face_only else 1)
         kq, kneg, kextra = q, neg, extra
         n = max(1, min(4, int(r.get("keyframe_candidates", 1))))
         contact = rev >= 2 and r.get("contact_boost", True) and is_contact(shot)
@@ -236,8 +468,20 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
             kneg = ", ".join(x for x in (neg, r.get("contact_negative", "")) if x)
             turbo = (data["models"].get("qwen_turbo_lora") or {}).get("name")
             kextra = [l for l in extra if l["name"] != turbo]
-            n = max(n, min(4, int(r.get("contact_candidates", 3))))
-        prompt = keyframe_prompt(plan, scene, shot, text, _triggers(models["loras"] + kextra, lib), rev)
+            if "contact_candidates" not in r:            # a project made before the setting: at least 3, as before
+                n = max(n, 3)
+            elif int(r["contact_candidates"]) > 0:       # 0 = same as other shots
+                n = max(1, min(4, int(r["contact_candidates"])))
+        attire = bool(r.get("attire_boost")) and rev >= 2 and bool(changed_clothes(plan, shot))
+        if attire:        # clothes that differ from the sheets: the same care as touching bodies, so the negative works
+            kq = (max(kq[0], int(r.get("contact_steps", 20))), max(kq[1], float(r.get("contact_cfg", 3.0))), *kq[2:])
+            turbo = (data["models"].get("qwen_turbo_lora") or {}).get("name")
+            kextra = [l for l in kextra if l["name"] != turbo]
+            gone = [g for _, _, gs in changed_clothes(plan, shot) for g in gs]
+            if gone:
+                kneg = ", ".join(x for x in (kneg, ", ".join(dict.fromkeys(gone))) if x)
+        prompt = keyframe_prompt(plan, scene, shot, text, _triggers(models["loras"] + kextra, lib), rev,
+                                 bool(r.get("attire_boost")), face_only)
         pose = (st.get("pose") or {}).get("file")
         if pose and not (pdir / pose).is_file():
             pose = None
@@ -247,11 +491,14 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
             pose = str(img) if img else None
         if contact:
             k = len(shot.characters)
-            prompt += (f"\nExactly {k} people. Each has one head, two arms and two legs; their bodies are separate "
+            animals = any(plan.character(c) and plan.character(c).creature for c in shot.characters)
+            prompt += (f"\nExactly {k} characters. Their bodies are separate and do not merge." if animals else
+                       f"\nExactly {k} people. Each has one head, two arms and two legs; their bodies are separate "
                        f"and do not merge.")
         if pose:
-            prompt += (f"\nArrange the people exactly as posed in <image{len(refs) + 1}>; take faces, bodies and "
-                       f"clothes only from their own pictures.")
+            prompt += (f"\nArrange the people exactly as posed in <image{len(refs) + 1}>; " +
+                       ("take faces only from their own pictures, and bodies and clothes only from this text."
+                        if face_only else "take faces, bodies and clothes only from their own pictures."))
         seed, seed_sig = _seed(data, target)
         spec = {"key": target, "shot": shot.id, "prompt": prompt, "text": text, "models": models,
                 "extra_loras": kextra, "size": ksize, "seed": seed, "q": kq, "negative": kneg, "refs": refs,
@@ -263,6 +510,11 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
         spec["current"] = is_current(entry, spec, pdir)
         spec["dep"] = _dep_sig(entry, spec, pdir, with_file=True)
         out["keyframes"][shot.id] = spec
+        last_kf = spec
+        if _wants_mid_frame(r, scene, shot, kmode):
+            out["keyframes"][shot.id + MID] = _end_spec(data, plan, scene, shot, spec, out, pdir, lib, n, MID)
+        if _wants_end_frame(r, plan, scene, shot, kmode):
+            out["keyframes"][shot.id + END] = _end_spec(data, plan, scene, shot, spec, out, pdir, lib, n)
 
     # -- clips
     size1 = workflows.pass1_size(r)
@@ -285,23 +537,50 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
                                 else r.get("pass2_denoise", 0.35)),
                   inherit_loras=bool(r.get("pass2_inherit_loras", True)))
         prompt = shot.video_prompt
-        if int(r.get("prompt_rev", 1)) >= 2:
-            prompt = "\n".join(x for x in (video_cast_prompt(plan, shot, int(r.get("prompt_rev", 1))), prompt) if x)
+        vrev = max(int(r.get("prompt_rev", 1)), 3 if face_only else 1)
+        if vrev >= 2:
+            prompt = "\n".join(x for x in (video_cast_prompt(plan, shot, vrev, face_only), prompt) if x)
         refs = []
+        # a face that comes into view mid-shot: that person's sheet, so H3 does not invent a face
+        revealed = ([(f"character:{c}", plan.character(c).name) for c in reveals(plan, shot)]
+                    if r.get("reveal_fix") in ("refs", "end_keyframe") else [])
+        # clip_refs=shot: everyone in the shot, the place and the props, so clothes, faces, place and objects hold
+        everyone = keyframe_refs(plan, scene, shot) if r.get("clip_refs", "off") == "shot" else []
+        end = out["keyframes"].get(shot.id + END)
         if mode == "ref2va":
             refs = [(k, lbl) for k, lbl in keyframe_refs(plan, scene, shot)][:9]
             prompt = ref2va_prompt([lbl for _, lbl in refs], prompt)
         elif start != "keyframe":
-            refs = _chain_refs(plan, shot, prev, r)
+            refs = _merge_refs(_chain_refs(plan, shot, prev, r), revealed, everyone)
             if start == "continue":
                 prompt = "The video continues seamlessly from the guide clip.\n" + prompt
             prompt = ref2va_prompt([lbl for _, lbl in refs], prompt)
+        elif mode in ("i2va", "fl2va"):
+            refs = _merge_refs(revealed, everyone)
+            if refs:
+                prompt = ref2va_prompt([lbl for _, lbl in refs], prompt)
+
+        if mode == "i2va" and end:     # end on the painted last frame (face visible, or the end state)
+            mode = "fl2va"
+        # clip_refs on: a sheet shows the usual clothes, not this shot's; a face sheet shows none
+        if refs and (face_only or (everyone and mode != "ref2va")):
+            labels = _dress_labels(plan, shot, refs, face_only)
+            if labels != [lbl for _, lbl in refs]:
+                plain = ref2va_prompt([lbl for _, lbl in refs], "")
+                prompt = ref2va_prompt(labels, prompt[len(plain):].lstrip("\n") if prompt.startswith(plain) else prompt)
+        vids = shot_voices(data, plan, shot, pdir)
+        prompt = voice_prompt([plan.character(c).name for c in vids], prompt)
         loras = p1["loras"] + (p2m["loras"] if p2["enabled"] else [])
         prompt = "\n".join(x for x in (prompt, _triggers(loras, lib)) if x)
         first = shot.id if mode in ("i2va", "fl2va") else None
-        nxt = next_shot(plan, shot) if mode == "fl2va" else None
+        nxt = next_shot(plan, shot) if mode == "fl2va" and not end else None
+        last = (shot.id + END) if mode in ("fl2va", "chain") and end else (nxt.id if nxt else None)
         overlap = int(r.get("chain_overlap_frames", 22)) if mode == "chain" else 0
         frames = frames_for(shot.duration_s + overlap / 24)
+        mids = []
+        if out["keyframes"].get(shot.id + MID) and mode in ("i2va", "fl2va", "chain"):
+            idx = overlap + round(shot.mid_keyframe.at_s * 24)
+            mids = [(shot.id + MID, max(1, min(frames - 2, idx)))]
         seed, seed_sig = _seed(data, target)
         if start == "cut":            # a new angle: the previous clip's last frame, re-shot by the camera-angle LoRA
             out["reangles"][shot.id] = _reangle_spec(data, plan, shot, prev, out, ksize, q, neg, extra, once, pdir)
@@ -310,16 +589,21 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
             seed, seed_sig = int(shot.overrides.seed), f"set:{shot.overrides.seed}"
         kdeps = {**out["keyframes"], **out["reangles"]}
         deps = [kdeps[first]["dep"] if first else None,
-                kdeps[nxt.id]["dep"] if nxt else None,
+                kdeps[last]["dep"] if last else None,
                 [out["refs"][k]["dep"] for k, _ in refs]]
         if mode == "chain":
             deps.append(_chain_dep(out, data, prev.id, "tail"))
+        if mids:
+            deps.append([(kdeps[k]["dep"], i) for k, i in mids])
+        if vids:                      # a new or changed voice sample re-renders the clips that use it
+            deps.append([(c, file_hash(pdir / data["voices"][c]["file"])) for c in vids])
         render_keys = ("sampler", "scheduler", "pass1_steps", "ref_image_size")
         spec = {"key": target, "shot": shot.id, "scene": scene.id, "mode": mode, "prompt": prompt, "p1": p1,
-                "p2": p2, "size": size1, "frames": frames, "first": first, "last": nxt.id if nxt else None,
+                "p2": p2, "size": size1, "frames": frames, "first": first, "last": last,
                 "refs": refs, "seed": seed, "seed2": seed2,
                 "final_size": workflows.final_size(r, p2["enabled"]),
-                "tail_of": prev.id if mode == "chain" else None, "trim_first": overlap}
+                "tail_of": prev.id if mode == "chain" else None, "trim_first": overlap, "mids": mids,
+                "voices": [(c, data["voices"][c]["file"]) for c in vids]}
         spec["sig"] = sig("clip", mode, prompt, frames, deps, p1, p2, size1, {k: r.get(k) for k in render_keys},
                           seed_sig)
         if kmode == "scene":          # chaining settings only matter (and only change the signature) in scene mode
@@ -337,6 +621,12 @@ def specs(data: dict, plan: Plan, settings: dict, pdir: Path, once: dict | None 
     music_sig = file_hash(pdir / music) if music and (pdir / music).is_file() else ""
     parts = [[out["clips"][s.id]["dep"] for _, s in plan.shots()], {k: r.get(k) for k in out_keys},
              data.get("title") or plan.title, music_sig, workflows.output_size(r)]
+    if r.get("smooth_joins"):         # only when on, so films made before the setting stay current
+        parts.append("smooth_joins")
+    cut_shots, ranges = film_cuts(data, plan)
+    if cut_shots or ranges:           # shots and stretches left out in the review (nothing is rendered again)
+        parts.append(("cuts", sorted(cut_shots), sorted((k, sorted(v)) for k, v in ranges.items())))
+    parts[0] = [out["clips"][s.id]["dep"] for _, s in plan.shots() if s.id not in cut_shots]
     sound_sig = sound.film_sig(data, plan, settings, pdir)
     if sound_sig:                 # the default sound adds nothing, so films made before the sound layers stay current
         parts.append(sound_sig)
@@ -475,7 +765,8 @@ def apply_ops(plan: Plan, ops: list[Op]) -> Plan:
         if op.op == "update_shot":
             _, sh = p.shot(op.shot_id)
             allowed = {"duration_s", "characters", "location_id", "keyframe_prompt", "video_prompt",
-                       "continuous_with_next", "blocking", "start", "camera", "ref_characters", "pose_id"}
+                       "continuous_with_next", "blocking", "blocking_end", "end_keyframe_prompt", "start", "camera",
+                       "ref_characters", "pose_id", "props", "mid_keyframe", "emotional"}
             data = sh.model_dump(mode="json") | {k: v for k, v in op.fields.items() if k in allowed}
             new = Shot.model_validate(data)
             for sc in p.scenes:
@@ -902,9 +1193,108 @@ class Runner:
         """Image edits the user asked for (paint + instruction, zoom, camera): each becomes a new, pinned candidate
         of its keyframe or reference picture. The old picture stays in `candidates`, so picking it again is the undo."""
         todo = list(self.data().get("edits_pending") or [])
-        if not todo:
+        panos = list(self.data().get("panoramas_pending") or [])
+        if not todo and not panos:
             return
-        self._gpu(lambda: [self._make_edit(plan, e) for e in todo])
+        self._gpu(lambda: [self._make_edit(plan, e) for e in todo] + [self._make_panorama(plan, e) for e in panos])
+
+    def _ideogram_ready(self, em: dict) -> bool:
+        """ComfyUI lists the Ideogram 4.6 nodes and the edit models (a ComfyUI started before the update has not)."""
+        g, _, _ = workflows.ideogram_edit(models=em, kind="instruct", source="x.png", mask=None, refs=[], prompt="x",
+                                          src_size=(512, 512), seed=0, prefix="x",
+                                          magic=bool(em.get("magic_prompt", True)))
+        try:
+            return not workflows.missing_models(g, self.comfy.object_info())
+        except Exception:      # noqa: BLE001 - the job itself reports an unreachable ComfyUI
+            return True
+
+    def _make_panorama(self, plan: Plan, e: dict) -> None:
+        """A 360° panorama around a keyframe (or location plate): the picture is placed looking straight ahead
+        (panorama.place), the rest is painted by an inpaint edit, then the left/right join is turned to the middle
+        and painted again. The user looks around it in the editor and captures views (POST .../panorama/capture)."""
+        from . import panorama as pano
+        self.check_stop()
+        d = self.data()
+        target = e["target"]
+        src = self.p.dir / e["source"]
+
+        def finish(status: str, rec: dict | None = None, error: str = "") -> None:
+            def fn(x):
+                x["panoramas_pending"] = [q for q in x.get("panoramas_pending", []) if q["id"] != e["id"]]
+                if rec is not None:
+                    x.setdefault("panoramas", {})[target] = rec
+                elif error:
+                    x.setdefault("panoramas", {}).setdefault(target, {}).update(error=error, t=time.time())
+            self.p.update(fn)
+
+        if not src.is_file():
+            self.log(f"skipped the panorama of {target}: its picture is gone", "warn")
+            finish("skipped")
+            return
+        em = edit_models(d, self.settings)
+        engine = e.get("engine") or em["engine"]
+        if engine != "ideogram" or not self._ideogram_ready(em):
+            # Qwen Image 2.1 leaves the panorama grey (benchmark 2026-12-11): only Ideogram 4.6 paints one
+            self.log(f"the panorama of {target} needs Ideogram 4.6 in ComfyUI (Settings → Models → Image edits; "
+                     "restart ComfyUI after updating it)", "error")
+            finish("error", error="needs Ideogram 4.6 (Qwen cannot paint panoramas)")
+            return
+        width = int(e.get("width") or em.get("panorama_width", 2048))
+        folder = self.p.dir / "panoramas"
+        folder.mkdir(parents=True, exist_ok=True)
+        stem = f"{target.replace(':', '_')}-{e['id']}"
+        canvas, mask = pano.place(src, float(e["fov"]), width)
+        canvas_p, mask_p = folder / f"{stem}-canvas.png", folder / f"{stem}-mask.png"
+        canvas.save(canvas_p)
+        mask.save(mask_p)
+        seed = int(_h(e["id"])[:8], 16) % (2 ** 31)
+        sub = f"moviemaker/{self.p.id}"
+        label = f"panorama {target}"
+
+        def paint(kind: str, source: Path, msk: Path, out: Path, step: str) -> None:
+            self._set_job(kind="panorama", target=target, label=f"{label}: {step}")
+            item = {"kind": kind, "prompt": e.get("prompt", "")}
+            if engine == "ideogram":
+                ideogram_job(self.comfy, models=em, kind="inpaint", prompt=ideogram_prompt(item), source=source,
+                             mask=msk, refs=[], seed=seed, strength=1.0, grow=8, feather=8, zoom=1.0, box=None,
+                             out=out, label=f"{label} ({step}) · Ideogram 4.6", on_event=self._on_comfy,
+                             check_graph=self._check_graph, subfolder=sub, snapback=True)
+            else:
+                r = d["render"]
+                q = _qwen(r)
+                qe = {"kind": "inpaint", "prompt": ideogram_prompt(item), "strength": 1.0, "grow": 8, "feather": 8}
+                edit_job(self.comfy, models=stage_models(d, "location"), edit=qe, prompt=qe["prompt"],
+                         negative=r.get("qwen_negative", ""), source=source, mask=msk, refs=[], steps=q[0], cfg=q[1],
+                         sampler=q[2], scheduler=q[3], seed=seed, ref_resolution=q[4],
+                         extra_loras=_image_extra_loras(d), out=out, label=f"{label} ({step})",
+                         on_event=self._on_comfy, check_graph=self._check_graph, subfolder=sub)
+
+        try:
+            raw = folder / f"{stem}-raw.png"
+            paint("panorama", canvas_p, mask_p, raw, "painting all around")
+            from PIL import Image
+            with Image.open(raw) as im:
+                rolled = pano.roll(im.convert("RGB").resize((width, width // 2), Image.LANCZOS))
+            rolled_p, seam_p = folder / f"{stem}-rolled.png", folder / f"{stem}-seam.png"
+            rolled.save(rolled_p)
+            pano.seam_mask(width).save(seam_p)
+            fixed = folder / f"{stem}-joined.png"
+            paint("seam", rolled_p, seam_p, fixed, "joining the ends")
+            with Image.open(fixed) as im:
+                final = pano.roll(im.convert("RGB").resize((width, width // 2), Image.LANCZOS), -0.5)
+            out = folder / f"{stem}.png"
+            final.save(out)
+        except (Cancelled, ResourceLow, GPUBusy):
+            raise
+        except Exception as ex:       # noqa: BLE001 - one failed panorama must not stop the film
+            self.log(f"panorama of {target} failed: {ex}", "error")
+            finish("error", error=str(ex)[:300])
+            return
+        rec = {"id": e["id"], "file": self.p.rel(out), "fov": float(e["fov"]), "source": e["source"],
+               "size": [width, width // 2], "engine": engine, "prompt": e.get("prompt", ""), "t": time.time()}
+        finish("done", rec)
+        self.emit("asset", {"target": target, "panorama": rec["file"]})
+        self.log(f"panorama of {target} ready")
 
     def _make_edit(self, plan: Plan, e: dict) -> None:
         self.check_stop()
@@ -936,10 +1326,10 @@ class Runner:
         shot = None
         if is_kf:
             try:
-                shot = plan.shot(ident)[1]
+                shot = plan.shot(ident.removesuffix(END))[1]
             except Exception:       # noqa: BLE001
                 shot = None
-        stage = "keyframe" if is_kf else kind_key
+        stage = "keyframe" if is_kf else ("location" if kind_key == "prop" else kind_key)
         models = stage_models(d, stage, shot)
         q = _qwen(r)
         neg = r.get("qwen_negative", "")
@@ -977,10 +1367,42 @@ class Runner:
                 else:
                     who = None
             mask = self.p.dir / e["mask"] if e.get("mask") else None
-            edit_job(self.comfy, models=models, edit=e, prompt=edit_prompt(e, who), negative=neg, source=src,
-                     mask=mask, refs=refs, steps=q[0], cfg=q[1], sampler=q[2], scheduler=q[3], seed=seed,
-                     ref_resolution=q[4], extra_loras=extra, out=out, label=label, on_event=self._on_comfy,
-                     check_graph=self._check_graph, subfolder=sub)
+            em = edit_models(d, self.settings)
+            engine = e.get("engine") or em["engine"]
+            if engine == "ideogram" and not self._ideogram_ready(em):
+                self.log("ComfyUI has no Ideogram 4.6 nodes or models loaded (restart ComfyUI after updating it); "
+                         f"{target} is edited with Qwen instead", "warn")
+                engine = "qwen"
+            if engine == "ideogram":
+                kind = "inpaint" if e["kind"] == "fill_view" else e["kind"]
+                tries = 3 if e["kind"] == "fill_view" else 1
+                for attempt in range(tries):
+                    _, caption = ideogram_job(
+                        self.comfy, models=em, kind=kind, prompt=ideogram_prompt(e, who), source=src,
+                        mask=mask if kind == "inpaint" else None, refs=refs, seed=seed + 7919 * attempt,
+                        strength=float(e.get("strength", 1.0)), grow=int(e.get("grow", 16)),
+                        feather=int(e.get("feather", 12)), zoom=float(e.get("zoom", 1.3)), box=e.get("box"),
+                        out=out, label=label + " · Ideogram 4.6", on_event=self._on_comfy,
+                        check_graph=self._check_graph, subfolder=sub)
+                    # Ideogram sometimes leaves the grey it was asked to paint (about 1 in 3, 2026-12-11): try again
+                    if attempt + 1 < tries and _grey_left(out, mask) > 0.05:
+                        self.log(f"{target}: the repaint left the grey area unpainted; trying another seed", "warn")
+                        continue
+                    break
+                if caption:
+                    e = dict(e, caption=caption[:4000])
+            else:
+                qe = dict(e)
+                if qe["kind"] == "instruct":           # Qwen has no mask-free edit: redo the whole picture
+                    qe.update(kind="inpaint", whole=True)
+                elif qe["kind"] == "refine":
+                    qe.update(kind="zoom_in", zoom=1.0, box=None)
+                elif qe["kind"] == "fill_view":
+                    qe.update(kind="inpaint", erase=False, strength=1.0, prompt=ideogram_prompt(e, who))
+                edit_job(self.comfy, models=models, edit=qe, prompt=edit_prompt(qe, who), negative=neg, source=src,
+                         mask=mask, refs=refs, steps=q[0], cfg=q[1], sampler=q[2], scheduler=q[3], seed=seed,
+                         ref_resolution=q[4], extra_loras=extra, out=out, label=label, on_event=self._on_comfy,
+                         check_graph=self._check_graph, subfolder=sub)
         finish("done", out)
         self.emit("asset", {"target": target, "file": self.p.rel(out)})
         self.log(f"edited {target}: {e['kind']}")
@@ -1106,8 +1528,18 @@ class Runner:
                 self.state(stage="keyframes" if not refs else "refs",
                            message=f"{len(refs)} reference images, {len(kfs)} keyframes to make")
                 self._gpu(lambda: self._make_images(plan, refs, kfs))
-            if not self._review(plan, round_ < max_redo):
-                break
+            if self._review(plan, round_ < max_redo):
+                continue
+            # a picture made in this round can be a reference of another one made in the same round (a painted last
+            # frame uses its shot's first frame): that one's signature changes once its reference exists, so it is
+            # stale now. Make it again in another round; without this an autonomous run stops at the clips with
+            # "keyframes are missing" (with approvals, the next run made it).
+            if refs or kfs:
+                after = specs(self.data(), plan, self.settings, self.p.dir, self.task.once)
+                if any(not s["current"] for s in [*after["refs"].values(), *after["keyframes"].values()]):
+                    self.log("some pictures depend on pictures made just now: making them again with those references")
+                    continue
+            break
 
     def _make_images(self, plan: Plan, refs: list[dict], kfs: list[dict]) -> None:
         total = len(refs) + len(kfs)
@@ -1118,7 +1550,15 @@ class Runner:
             self.state(stage="refs", progress={"done": done, "total": total})
             self._set_job(kind="ref", target=s["key"], label=f"{s['kind']} sheet: {s['label']}")
             out = self.p.dir / "refs" / f"{s['key'].replace(':', '_')}-{s['sig'][:8]}.png"
-            image_job(self.comfy, models=s["models"], prompt=s["prompt"], negative=s["negative"], refs=[],
+            src = []
+            if s.get("from_ref"):            # a place's second picture: its first one, turned round
+                fe = self.data()["refs"].get(s["from_ref"]) or {}
+                if not fe.get("file") or not (self.p.dir / fe["file"]).is_file():
+                    self.log(f"{s['label']}: its first picture is missing, made later", "warn")
+                    done += 1
+                    continue
+                src = [self.p.dir / fe["file"]]
+            image_job(self.comfy, models=s["models"], prompt=s["prompt"], negative=s["negative"], refs=src,
                       size=s["size"], steps=s["q"][0], cfg=s["q"][1], sampler=s["q"][2], scheduler=s["q"][3],
                       seed=s["seed"], ref_resolution=s["q"][4], extra_loras=s["extra_loras"], out=out,
                       label=self.job["label"], on_event=self._on_comfy, check_graph=self._check_graph, subfolder=sub)
@@ -1137,6 +1577,10 @@ class Runner:
             self.state(stage="keyframes", progress={"done": done, "total": total})
             d = self.data()
             ref_files = [self.p.dir / d["refs"][k]["file"] for k, _ in s["refs"] if k in d["refs"]]
+            for k, _ in s["refs"]:          # a painted last frame also gets its shot's first frame
+                kf_ = (d["shots"].get(k.partition(":")[2]) or {}).get("keyframe") if k.startswith("keyframe:") else None
+                if kf_:
+                    ref_files.append(self.p.dir / kf_["file"])
             if s.get("pose"):
                 if (self.p.dir / s["pose"]).is_file():
                     ref_files.append(self.p.dir / s["pose"])
@@ -1164,7 +1608,8 @@ class Runner:
                                   "t": time.time()}
             self.p.update(fn)
             self.emit("asset", {"target": s["key"], "file": files[0]})
-            self.log(f"made keyframe {s['shot']}")
+            self.log(f"made keyframe {s['shot']}" if not s["shot"].endswith(END) else
+                     f"made the last frame of {s['shot'][:-len(END)]}")
             done += 1
         self.state(progress=None)
 
@@ -1179,14 +1624,20 @@ class Runner:
             return False
         llm = client(self.settings, name)
         redo = False
-        for scene, shot in plan.shots():
+        todo = []
+        for scene, shot in plan.shots():      # each keyframe, then a painted last frame after its first
+            todo.append((scene, shot, shot.id, shot.blocking, shot.keyframe_prompt))
+            todo.append((scene, shot, shot.id + END, end_blocking(shot), end_text(shot)))
+            if shot.mid_keyframe:
+                todo.append((scene, shot, shot.id + MID, shot.blocking, shot.mid_keyframe.prompt.strip()))
+        for scene, shot, key, blocks, base in todo:
             d = self.data()
-            st = d["shots"].get(shot.id, {})
+            st = d["shots"].get(key, {})
             kf = st.get("keyframe")
             if not kf or kf.get("review") or kf.get("user") or kf.get("pinned") or kf.get("derived"):
                 continue
             self.check_stop()
-            self.state(stage="review", message=f"reviewing keyframe {shot.id}")
+            self.state(stage="review", message=f"reviewing keyframe {key}")
             ref_files = [(lbl, self.p.dir / d["refs"][k]["file"]) for k, lbl in keyframe_refs(plan, scene, shot)
                          if k in d["refs"]]
             best = None
@@ -1194,21 +1645,23 @@ class Runner:
                 try:
                     rv = review_keyframe(llm, image=self.p.dir / f, refs=ref_files, prompt=kf.get("prompt", ""),
                                          style=plan.style, log=self.log, contact=is_contact(shot),
+                                         face_sheets=[plan.character(c).name for c in shot.characters if
+                                                       face_sheet(plan.character(c), face_sheets(d["render"]))],
                                          blocking="; ".join(f"{plan.character(b.character).name}: {blocking_text(b)}"
-                                                            for b in shot.blocking if plan.character(b.character)))
+                                                            for b in blocks if plan.character(b.character)))
                 except LLMRefused as e:
-                    self.log(f"review of {shot.id} declined by the model: {e}", "warn")
+                    self.log(f"review of {key} declined by the model: {e}", "warn")
                     rv = None
                 if rv and (best is None or rv.score > best[1].score):
                     best = (i, rv)
             if best is None:
                 continue
             i, rv = best
-            ph = _h(shot.keyframe_prompt)
+            ph = _h(base)
             tries = st.get("review_tries", {}).get(ph, 0)
 
-            def fn(d, shot=shot, i=i, rv=rv, ph=ph, tries=tries):
-                s2 = d["shots"][shot.id]
+            def fn(d, key=key, i=i, rv=rv, ph=ph, tries=tries):
+                s2 = d["shots"][key]
                 k2 = s2["keyframe"]
                 k2["review"] = rv.model_dump()
                 if i and k2.get("candidates"):
@@ -1217,28 +1670,29 @@ class Runner:
                     s2.setdefault("review_tries", {})[ph] = tries + 1
                     if rv.revised_prompt:
                         s2["fix"] = {"for": ph, "prompt": rv.revised_prompt}
-                    d.setdefault("seed_offsets", {})[f"keyframe:{shot.id}"] = \
-                        d.get("seed_offsets", {}).get(f"keyframe:{shot.id}", 0) + 1
+                    d.setdefault("seed_offsets", {})[f"keyframe:{key}"] = \
+                        d.get("seed_offsets", {}).get(f"keyframe:{key}", 0) + 1
             if not rv.passed and may_redo and tries < int(d["agent"].get("max_redo", 2)):
                 self.p.update(fn)
-                self.log(f"keyframe {shot.id} scored {rv.score}/10 — making it again: {'; '.join(rv.problems[:2])}")
+                self.log(f"keyframe {key} scored {rv.score}/10 — making it again: {'; '.join(rv.problems[:2])}")
                 redo = True
             else:
                 may = may_redo and tries < int(d["agent"].get("max_redo", 2))
 
-                def keep(d, shot=shot, i=i, rv=rv):
-                    k2 = d["shots"][shot.id]["keyframe"]
+                def keep(d, key=key, i=i, rv=rv):
+                    k2 = d["shots"][key]["keyframe"]
                     k2["review"] = rv.model_dump()
                     if i and k2.get("candidates"):
                         k2["file"] = k2["candidates"][i]
                 self.p.update(keep)
-                self.log(f"keyframe {shot.id}: {rv.score}/10" + ("" if rv.passed else
+                self.log(f"keyframe {key}: {rv.score}/10" + ("" if rv.passed else
                          (" (kept; out of retries)" if not may else "")))
-            self.emit("asset", {"target": f"keyframe:{shot.id}"})
+            self.emit("asset", {"target": f"keyframe:{key}"})
         return redo
 
     # ------------------------------------------------------------------------------------------ clips
     def _clips(self, plan: Plan) -> None:
+        self._series_voices()
         d = self.data()
         sp = specs(d, plan, self.settings, self.p.dir, self.task.once)
         missing = [s for s in sp["keyframes"].values() if not s["current"]]
@@ -1273,9 +1727,18 @@ class Runner:
             if nxt is None:
                 break
             kind, s = nxt
-            if s["key"] + kind in tried:
+            # the same signature stale again right after it was made: a loop. A new signature means its inputs changed
+            # while it rendered (a keyframe picked, pinned or edited in the dashboard, a reviewer's pick): make it again
+            mark = (s["key"], kind, s["sig"])
+            if mark in tried:
                 raise RuntimeError(f"{s['key']} is still out of date after it was made; stopping to avoid a loop")
-            tried.add(s["key"] + kind)
+            again = sum(1 for t in tried if t[:2] == mark[:2])
+            if again >= 3:
+                raise RuntimeError(f"{s['key']} changed while it was being made, {again} times; stopping")
+            if again:
+                self.log(f"{s['key']}: what it is made from changed while it rendered (a keyframe was picked, pinned "
+                         f"or edited); making it again")
+            tried.add(mark)
             self.state(stage="clips", progress={"done": min(n, total), "total": max(total, n + 1)})
             if kind == "reangle":
                 self._make_reangle(s, d)
@@ -1322,6 +1785,8 @@ class Runner:
         first = kf(s["first"]) if s["first"] else None
         last = kf(s["last"]) if s["last"] else None
         refs = [self.p.dir / d["refs"][k]["file"] for k, _ in s["refs"] if k in d["refs"]]
+        mids = [(kf(k), i) for k, i in s.get("mids") or []]
+        audios = [self.p.dir / f for _, f in s.get("voices") or []]
         tail = None
         if s.get("tail_of"):
             tail = self.p.dir / d["shots"][s["tail_of"]]["clip"]["tail"]["file"]
@@ -1332,7 +1797,7 @@ class Runner:
                            first=first, last=last, refs=refs, p1=s["p1"], p2=s["p2"], render=d["render"],
                            seed=s["seed"], seed2=s["seed2"], previews=d.get("previews"), out=out,
                            label=self.job["label"], on_event=self._on_comfy, check_graph=self._check_graph,
-                           subfolder=sub, timeout=timeout, tail=tail)
+                           subfolder=sub, timeout=timeout, tail=tail, mids=mids, audios=audios)
         still = poster(path, path.with_suffix(".jpg"))
         extra = self._tail_entries(path, d)
         pinned = s["key"] in self.task.pin
@@ -1345,6 +1810,93 @@ class Runner:
         self.p.update(fn)
         self.emit("asset", {"target": s["key"], "file": self.p.rel(path)})
         self.log(f"rendered clip {s['shot']}")
+        try:
+            self._take_voice(s, path)
+        except (ComfyError, RuntimeError, OSError, ValueError) as e:     # a sample is a bonus: never fail the clip
+            self.log(f"no voice sample from {s['shot']}: {e}", "warn")
+
+    # ------------------------------------------------------------------------------------------ voices
+    def _take_voice(self, s: dict, clip: Path) -> None:
+        """After a clip: keep a clean 2–5 s sample of its speaker's voice when exactly one person speaks in it and
+        they have no sample yet (render.voice_refs 'auto'). Later clips where they speak get it as <Audio N>, so
+        H3 stops inventing a new voice each time (idea from Filmworkbench, MIT)."""
+        d = self.data()
+        plan = self.p.plan()
+        if d["render"].get("voice_refs", "off") != "auto" or plan is None:
+            return
+        _, shot = plan.shot(s["shot"])
+        cid = dialogue.sole_speaker(plan, shot)
+        if not cid or cid in usable_voices(d, self.p.dir) or not plan.character(cid):
+            return
+        name = plan.character(cid).name
+        work = self.p.dir / "work" / "voice"
+        wav = sound.extract_audio(clip, work / f"{s['shot']}.wav", start=int(s.get("trim_first") or 0) / 24)
+        src, separated = wav, False
+        if sound.engines(self.settings)["separator"]["ok"]:       # the voice alone, without music and effects
+            m = d.get("models", {}).get("sound") or self.settings["models"]["sound"]
+            g, v_id, _ = workflows.separate(audio=self.comfy.upload(wav, "moviemaker/sound"), model=m["separator"],
+                                            prefix=f"moviemaker/{self.p.id}/voice/{s['shot']}")
+            entry = self.comfy.run(g, self._on_comfy, label=f"voice sample of {name}")
+            files = self.comfy.outputs(entry, v_id)
+            if files:
+                src = self.comfy.download(files[0], work / f"{s['shot']}-voices{Path(files[0]['filename']).suffix}")
+                separated = True
+        begin, end = sound.speech_span(src)
+        length = min(5.0, end - begin)
+        if length < 2.0:
+            self.log(f"{s['shot']}: under 2 s of clear speech from {name}, no voice sample yet")
+            return
+        out = unique_path(self.p.dir / "sound" / "voice", f"{cid}-{s['shot']}", ".wav")
+        sound.extract_audio(src, out, max(0.0, begin - 0.1), length + 0.2)
+        heard = ""
+        if not separated:             # the whole sound: make sure there are words in it, not just music
+            try:
+                heard = sound.transcribe(self.settings, out)
+            except Exception as e:  # noqa: BLE001 - no transcriber: keep the sample
+                self.log(f"could not check the voice sample of {name} ({e}); keeping it", "warn")
+                heard = None
+            if heard is not None and dialogue.word_count(heard) < 2:
+                self.log(f"{s['shot']}: no words heard in {name}'s sample, no voice sample yet")
+                return
+        record = {"file": self.p.rel(out), "shot": s["shot"], "length": round(length + 0.2, 2), "auto": True,
+                  "separated": separated, "heard": heard or "", "t": time.time()}
+        self.p.update(lambda x: x.setdefault("voices", {}).setdefault(cid, record))
+        self.emit("asset", {"target": f"voice:{cid}", "file": record["file"]})
+        self.log(f"kept a {record['length']:.1f} s sample of {name}'s voice from {s['shot']}: later shots where "
+                 f"{name} speaks use it")
+        self._share_voice(cid, out)
+
+    def _share_voice(self, cid: str, src: Path) -> None:
+        """An episode's new voice sample of a series character becomes the series' own, for every later episode."""
+        sp, bible = self._series()
+        if sp is None or bible is None or not any(c.id == cid for c in bible.characters):
+            return
+        if cid in usable_voices(sp.load(), sp.dir):
+            return
+        dst = unique_path(sp.dir / "sound" / "voice", f"{cid}-{self.p.id}", src.suffix)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(src.read_bytes())
+        rec = {"file": sp.rel(dst), "from": self.p.id, "auto": True, "t": time.time()}
+        sp.update(lambda x: x.setdefault("voices", {}).setdefault(cid, rec))
+        self.log(f"the series keeps this voice of {cid} for its next episodes")
+
+    def _series_voices(self) -> None:
+        """Copy the series' voice samples into the episode for characters that have none here yet (a copy stays put
+        when the series' sample changes later, like the pictures)."""
+        sp, _ = self._series()
+        if sp is None or self.data()["render"].get("voice_refs", "off") != "auto":
+            return
+        mine = usable_voices(self.data(), self.p.dir)
+        for cid, v in usable_voices(sp.load(), sp.dir).items():
+            if cid in mine:
+                continue
+            src = sp.dir / v["file"]
+            dst = self.p.dir / "sound" / "voice" / f"series-{cid}-{file_hash(src)[:8]}{src.suffix}"
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if not dst.is_file():
+                dst.write_bytes(src.read_bytes())
+            rec = {"file": self.p.rel(dst), "series": True, "t": time.time()}
+            self.p.update(lambda x, cid=cid, rec=rec: x.setdefault("voices", {}).setdefault(cid, rec))
 
     # ------------------------------------------------------------------------------------------ fixes
     def _fixes(self, plan: Plan) -> None:
@@ -1529,8 +2081,11 @@ class Runner:
                 if a.get("picture"):
                     c = d["shots"][s_["shot"]]["clip"]["file"]
                     seg = sound.cut_video(self.p.dir / c, work / f"{tag}.mp4", float(s_.get("offset", 0)),
-                                          float(s_.get("duration", 4.0)))
-                    video = self.comfy.upload(seg, "moviemaker/sound")
+                                          max(float(s_.get("duration", 4.0)), workflows.SFX_MIN_S))
+                    if sound.duration(seg) >= workflows.SFX_MIN_S:
+                        video = self.comfy.upload(seg, "moviemaker/sound")
+                    else:       # the clip ends too soon after the offset for MMAudio to follow it: prompt only
+                        self.log(f"{self.job['label']}: too little picture left in the clip, made from the prompt alone")
                 g, save = workflows.sfx(prompt=s_.get("prompt", ""), negative=s_.get("negative", "speech, music"),
                                         duration=float(s_.get("duration", 4.0)), models=m, seed=int(s_.get("seed", 1)),
                                         prefix=f"{prefix}/{tag}", video=video)
@@ -1564,10 +2119,18 @@ class Runner:
         resources.require(self.settings)
         self.state(stage="film", message="assembling the film", progress=None)
         clips = []
+        cut_shots, ranges = film_cuts(d, plan)
+        joined = True                 # this clip follows the one before it in the plan (no shot cut in between)
         for scene, shot in plan.shots():
+            if shot.id in cut_shots:
+                joined = False
+                continue
             c = d["shots"][shot.id]["clip"]
             clips.append((self.p.dir / c["file"], c.get("mode") == "fl2va", scene.id, shot.id,
-                          int(c.get("trim_first", 0))))
+                          int(c.get("trim_first", 0)), ranges.get(shot.id, []), joined))
+            joined = True
+        if cut_shots:
+            self.log(f"left out of the film: {', '.join(s for s in cut_shots)}")
         title = SR.film_title(d, plan)        # an episode: '<Series> – E01 – <Episode>'
         out = unique_path(self.p.dir, film_filename(title), ".mp4")
         spec = sound.effective(d)
@@ -1580,29 +2143,32 @@ class Runner:
         else:
             # the sound layers replace the old music option; each clip's own sound is whole, a stem, or silent
             revoiced = {r["shot"] for r in spec.get("revoice") or []}
-            if sound.needs_stems(spec) or revoiced:
+            quiet = sound.silenced(spec)
+            if sound.needs_stems(spec) or revoiced or quiet:
                 mode = spec["video"]["mode"]
                 swapped = []
-                for path, trim, scene_id, shot_id in clips:
+                for c in clips:
+                    path, fl2va, scene_id, shot_id = c[:4]
+                    rest = c[4:]
                     rv = assets.get(f"revoice:{shot_id}") or {}
                     if shot_id in revoiced and rv.get("file") and mode in ("full", "dialogue"):
                         # the re-voiced speech (over the shot's own effects, or alone in dialogue mode)
                         f = rv["voice"] if mode == "dialogue" else rv["file"]
                         path = sound.clip_with_audio(path, self.p.dir / f, self.p.dir / "work" / "sound" /
                                                      f"{shot_id}-revoiced-{mode}-{rv['sig'][:8]}.mp4")
-                        swapped.append((path, trim, scene_id, shot_id))
+                        swapped.append((path, fl2va, scene_id, shot_id, *rest))
                         continue
-                    if not sound.needs_stems(spec):
-                        swapped.append((path, trim, scene_id, shot_id))
+                    if not sound.needs_stems(spec) and shot_id not in quiet:
+                        swapped.append((path, fl2va, scene_id, shot_id, *rest))
                         continue
-                    which = "file" if mode == "dialogue" else "rest"
+                    which = "file" if mode == "dialogue" and shot_id not in quiet else "rest"      # a quiet shot: its effects without the voices
                     a = assets.get(f"stem:{shot_id}") or {}
                     if a.get(which) and (self.p.dir / a[which]).is_file():
                         path = sound.clip_with_audio(path, self.p.dir / a[which], self.p.dir / "work" / "sound" /
                                                      f"{shot_id}-{mode}-{a['sig'][:8]}.mp4")
                     else:
                         self.log(f"{shot_id}: no separated sound yet; its whole sound is used", "warn")
-                    swapped.append((path, trim, scene_id, shot_id))
+                    swapped.append((path, fl2va, scene_id, shot_id, *rest))
                 clips = swapped
             _, timeline = asm.assemble(clips=clips, render=dict(d["render"], audio="keep"),
                                        size=workflows.final_size(d["render"]), title=title,
@@ -1611,13 +2177,27 @@ class Runner:
             sound.mix(film=out, timeline=timeline, spec=spec, pdir=self.p.dir, assets=assets, out=out, log=self.log)
         jpg = unique_path(self.p.dir, out.stem, ".jpg")
         poster(out, jpg)
+        srt = None
+        if d["render"].get("subtitles"):
+            try:
+                srt = subtitles.write(self.data(), plan, self.p.dir, out, timeline)
+            except Exception as e:  # noqa: BLE001 - subtitles are a bonus: never fail the film
+                self.log(f"no subtitles: {e}", "warn")
 
         def fn(x):
             x["film"] = {"sig": sp["film"]["sig"], "file": self.p.rel(out), "poster": self.p.rel(jpg),
-                         "timeline": timeline, "t": time.time()}
+                         "timeline": timeline, "t": time.time(), "subtitles": self.p.rel(srt) if srt else ""}
             x["film_file"] = self.p.rel(out)
         self.p.update(fn)
         self.emit("asset", {"target": "film", "file": self.p.rel(out)})
+        if srt:
+            self.log(f"wrote the subtitles {srt.name}")
+        if d["agent"].get("story_check") == "after_film":
+            from . import storycheck
+            try:
+                storycheck.run(self.p, self.settings, self.log)
+            except Exception as e:  # noqa: BLE001 - a review aid: the film is done either way
+                self.log(f"story check failed: {e}", "warn")
 
 
 # =========================================================================================== worker

@@ -51,7 +51,8 @@ def episode_id(sid: str, number: int) -> str:
 
 # what an episode keeps from its series' settings, and what it may not change
 SOUND_KEYS = ("video", "duck", "narration_ducks_video_db", "loudnorm")
-LOCKED_RENDER = ("orientation", "custom_width", "custom_height")
+# the frame, and what the shared character sheets show (an episode's prompts must match the series' pictures)
+LOCKED_RENDER = ("orientation", "custom_width", "custom_height", "character_sheet")
 
 
 def new_episode(series: Project, *, text: str, input_kind: str = "hint", title: str = "", notes: str = "",
@@ -168,8 +169,10 @@ def lock(plan: Plan, b: SeriesBible) -> list[str]:
 
 # --------------------------------------------------------------------------------------------- reference pictures
 def _keys(plan_or_bible) -> list[str]:
+    """Every picture key a series shares; a place's second picture (~rev) only exists with location_views 2."""
     return ([f"character:{c.id}" for c in plan_or_bible.characters] +
-            [f"location:{l.id}" for l in plan_or_bible.locations])
+            [f"location:{l.id}" for l in plan_or_bible.locations] +
+            [f"location:{l.id}~rev" for l in plan_or_bible.locations])
 
 
 def link_refs(episode: Project, series: Project, plan: Plan) -> list[str]:

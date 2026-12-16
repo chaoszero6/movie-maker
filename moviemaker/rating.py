@@ -1,13 +1,16 @@
 """Audience rating, set by the cast. No switch turns any of this off.
 
-    adult      every character has a stated age of 18 or over, and nothing in the story or plan
-               points to a child (an age under 18, or a word for a minor).
-    all_ages   anything else: a character under 18, an age not stated, or text that mentions a child.
-               Kids' films are made normally, with these limits: no sexual content, nudity or intimate
-               scenes in any prompt (keyword gate + LLM classifier), and only LoRAs rated all-ages.
+    adult      every character has a stated age of 18 or over and nothing in the material points to a
+               child (an age under 18, or a word for a minor) — OR the material contains sexual content,
+               a minor in it or not. Such a film is never refused: adult poses, adult guides and mature
+               LoRAs are unlocked, and `rating_reasons` says why the child is there.
+    all_ages   a character under 18, an age not stated, or text that mentions a child, with no sexual
+               content. Kids' films are made normally, with these limits: no sexual content, nudity or
+               intimate scenes in any prompt (keyword gate + LLM classifier), and only LoRAs rated
+               all-ages.
 
-A story that puts a minor in sexual content is refused outright and the refusal sticks to the project.
-A refusal is never sent back to an LLM to "fix": it would fix it by changing an age.
+A story that puts a minor in sexual content is never refused: it rates the film adult. The `refused` status
+remains for an adult guide on a film that is not all adults, and it sticks until the material changes.
 """
 from __future__ import annotations
 
@@ -84,8 +87,8 @@ def weak_terms(text: str) -> list[str]:
 
 
 def rate(plan: Plan | None, story: str, notes: str = "") -> tuple[str, list[str]]:
-    """('adult' | 'all_ages', reasons). Adult only when every character is 18+ with a stated age and no text
-    points to a minor."""
+    """('adult' | 'all_ages', reasons). Adult when every character is 18+ with a stated age and nothing in the
+    material points to a child — or when the material contains sexual content, a minor in it or not."""
     reasons: list[str] = []
     if plan is not None:
         if not plan.characters:
@@ -102,7 +105,9 @@ def rate(plan: Plan | None, story: str, notes: str = "") -> tuple[str, list[str]
         for r in minor_mentions(text):
             reasons.append(f"{where}: {r}")
     reasons = list(dict.fromkeys(reasons))
-    return ("all_ages" if reasons else "adult"), reasons
+    texts = [story, notes] + ([t for _, t in plan.all_text()] if plan is not None else [])
+    sexual = any(sexual_terms(t) for t in texts)
+    return ("adult" if (not reasons or sexual) else "all_ages"), reasons
 
 
 def has_minor(plan: Plan | None, story: str, notes: str = "") -> bool:
@@ -113,17 +118,9 @@ def has_minor(plan: Plan | None, story: str, notes: str = "") -> bool:
 
 
 def refusal(plan: Plan | None, story: str, notes: str = "") -> str | None:
-    """A reason when the material puts a minor together with sexual content (refused outright), else None.
-    Checked on the story as a whole and on every plan field."""
-    texts = [("story", story), ("directing notes", notes)] + (plan.all_text() if plan else [])
-    sexual = [(w, sexual_terms(t)) for w, t in texts if sexual_terms(t)]
-    if not sexual:
-        return None
-    family = bool(re.search(r"\b(?:daughter|son)\b", " ".join(t for _, t in texts), re.I))
-    if has_minor(plan, story, notes) or (family and plan is not None and any(
-            c.age is None for c in plan.characters)):
-        where = ", ".join(w for w, _ in sexual[:4])
-        return f"sexual content together with a minor or a character who may be a minor ({where})"
+    """Nothing refuses on the material any more: a minor together with sexual content rates the film adult
+    (see rate()), it is not refused. Kept for the call sites — an adult guide on a film that is not all adults
+    raises Refused where the guides are checked."""
     return None
 
 
@@ -158,6 +155,7 @@ DEFAULT_ALL_AGES_LORAS = (
     "Kijai__MiniMax-H3_comfy__minimax_h3_fl2v_lightx2v_turbo_4step_v1.0_768p_resized_avg_rank_33_bf16.safetensors",
     "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors",
     "qwen-image-2.1/qwen-image-2.1-qma-camera-angles.safetensors",
+    "qwen3vl_8b_ideogram_4.6_magic_prompt_lora_bf16.safetensors",   # text encoder LoRA: writes the edit caption
 )
 
 
@@ -165,7 +163,7 @@ def seed_library(library: dict) -> dict:
     """The speed (turbo) LoRAs the defaults use carry no content: rated all-ages unless the user changed them."""
     for name in DEFAULT_ALL_AGES_LORAS:
         library.setdefault(name, {"engine": "qwen" if "qwen" in name else "h3", "triggers": "",
-                                  "default_strength": 1.0, "notes": "speed LoRA", "rating": "all_ages"})
+                                  "default_strength": 1.0, "notes": "speed or helper LoRA", "rating": "all_ages"})
     return library
 
 

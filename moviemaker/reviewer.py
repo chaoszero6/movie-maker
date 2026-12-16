@@ -19,13 +19,17 @@ class Review(BaseModel):
 
 
 def review_keyframe(llm: Client, *, image: Path, refs: list[tuple[str, Path]], prompt: str, style: str,
-                    log: Callable[[str], None], blocking: str = "", contact: bool = False) -> Review:
+                    log: Callable[[str], None], blocking: str = "", contact: bool = False,
+                    face_sheets: list[str] | None = None) -> Review:
     imgs = [Image.from_file(p, 768) for _, p in refs] + [Image.from_file(image, 1024)]
     listing = "\n".join(f"Image {i}: reference for {lbl}" for i, (lbl, _) in enumerate(refs, 1))
     user = (f"{listing}\nImage {len(refs) + 1}: THE KEYFRAME TO REVIEW\n\nFilm style: {style}\n\n"
             f"Keyframe prompt:\n{prompt}")
     if blocking:
         user += f"\n\nBlocking (who is where, what each holds):\n{blocking}"
+    if face_sheets:      # a face close-up: everything below the neck is only in the prompt
+        user += (f"\n\nThe reference pictures of {', '.join(face_sheets)} are face close-ups on purpose. Compare only face, "
+                 f"skin tone and hair with them. Judge body, height, clothes and framing by the keyframe prompt alone.")
     if contact:
         user += "\n\nPeople touch in this shot: apply the anatomy check for touching people."
     return llm.json(Review, config.prompt_text("reviewer"), user, images=imgs, on_wait=log)

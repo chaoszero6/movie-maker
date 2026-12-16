@@ -210,6 +210,7 @@
       "qwen3vl_4b_fp8_scaled.safetensors",
       "qwen3vl_8b_bf16.safetensors",
       "qwen3vl_8b_fp8_scaled.safetensors",
+      "qwen3vl_8b_int8_convrot.safetensors",
       "qwen3vl_8b_nvfp4.safetensors",
       "qwen_2.5_vl_7b_fp8_scaled.safetensors",
       "qwen_3_4b.safetensors",

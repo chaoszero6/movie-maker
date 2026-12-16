@@ -1,0 +1,10 @@
+[Unit]
+Description=Haha Kids Tamil evening post at 19:30 (PC powered on by Home Assistant shortly before)
+
+[Timer]
+OnCalendar=*-*-* 19:30:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

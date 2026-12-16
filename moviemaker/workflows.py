@@ -132,7 +132,8 @@ def qwen(*, models: dict, prompt: str, negative: str, refs: list[str], width: in
 def qwen_edit(*, models: dict, kind: str, source: str, mask: str | None, refs: list[str], prompt: str, negative: str,
               src_size: tuple[int, int], steps: int, cfg: float, sampler: str, scheduler: str, seed: int,
               ref_resolution: int, strength: float, grow: int, feather: int, zoom: float, prefix: str,
-              extra_loras: list[dict] | None = None, erase: bool = False) -> tuple[dict, str]:
+              extra_loras: list[dict] | None = None, erase: bool = False,
+              box: list[float] | None = None) -> tuple[dict, str]:
     """(graph, save node id): change part of a picture with the Qwen Image 2.1 model already used for keyframes.
 
     inpaint   the white part of `mask` is redone, the rest of the picture is copied back unchanged
@@ -186,10 +187,15 @@ def qwen_edit(*, models: dict, kind: str, source: str, mask: str | None, refs: l
         ms = g.add("ImageScale", "Border size", image=[mi, 0], upscale_method="bilinear", width=w, height=h,
                    crop="disabled")
         m = [g.add("ImageToMask", "Border mask", image=[ms, 0], channel="red"), 0]
-    else:       # zoom_in
-        cw, ch = max(32, round(sw / zoom)), max(32, round(sh / zoom))
-        crop = g.add("ImageCrop", "Closer crop", image=image, width=cw, height=ch, x=(sw - cw) // 2,
-                     y=(sh - ch) // 2)
+    else:       # zoom_in: a box (fractions x, y, w, h) or the centre at `zoom`
+        if box:
+            bx, by_, bw, bh = (float(v) for v in box)
+            cw, ch = max(32, round(sw * bw)), max(32, round(sh * bh))
+            cx, cy = min(max(0, round(sw * bx)), sw - cw), min(max(0, round(sh * by_)), sh - ch)
+        else:
+            cw, ch = max(32, round(sw / zoom)), max(32, round(sh / zoom))
+            cx, cy = (sw - cw) // 2, (sh - ch) // 2
+        crop = g.add("ImageCrop", "Closer crop", image=image, width=cw, height=ch, x=cx, y=cy)
         image = [g.add("ImageScale", "Picture size", image=[crop, 0], upscale_method="lanczos", width=w, height=h,
                        crop="disabled"), 0]
     enc_inputs = {"clip": [clip, 0], "prompt": prompt, "negative_prompt": negative, "vae": [vae, 0],
@@ -215,10 +221,141 @@ def qwen_edit(*, models: dict, kind: str, source: str, mask: str | None, refs: l
     return g.nodes, save
 
 
+IDEOGRAM_KINDS = ("inpaint", "instruct", "zoom_out", "zoom_in", "refine")
+
+
+def ideogram_caption(text: str, keep: str = "") -> str:
+    """An Ideogram 4.6 edit caption written by us instead of the magic prompt (the DiT only reads this JSON)."""
+    import json
+    keep = keep or "every person's face, identity, body, clothing and pose, the place, the light and the framing"
+    cap = {"instruction_caption": {
+        "high_level_instruction": text,
+        "content_change_instructions": [{"type": "obj", "desc": text}],
+        "content_that_stay_the_same": [{"type": "obj", "desc": f"Everything not named in the instruction: {keep}."}],
+        "style_change_instructions": [],
+        "style_that_stay_the_same": [{"type": "style", "desc": "The same rendering style, colours, lighting and "
+                                                                "camera as the original picture."}]}}
+    return json.dumps(cap, ensure_ascii=False, separators=(",", ":"))
+
+
+def ideogram_edit(*, models: dict, kind: str, source: str, mask: str | None, refs: list[str], prompt: str,
+                  src_size: tuple[int, int], seed: int, prefix: str, steps: int = 12, magic: bool = True,
+                  strength: float = 1.0, grow: int = 16, feather: int = 12, zoom: float = 1.3,
+                  box: list[float] | None = None, snapback: bool = True,
+                  extra_loras: list[dict] | None = None) -> tuple[dict, str, str | None]:
+    """(graph, save node id, caption node id | None): edit a picture with Ideogram 4.6 Dev (ComfyUI core nodes, the
+    official 'Image Edit' / 'Inpaint' templates node for node).
+
+    The picture (and `refs`, e.g. a character sheet) go both to the magic prompt (Qwen3-VL + its LoRA, which turns
+    the instruction into the JSON edit caption) and to ReferenceMultiLatent. `magic=False` sends ideogram_caption().
+    inpaint   only the white part of `mask` is redrawn (SetLatentNoiseMask), snapback keeps the rest
+    instruct  no mask: the model changes what the instruction names; snapback restores every pixel it left alone
+    zoom_out  the picture is shrunk into the middle and the new border is painted
+    zoom_in   a crop (`box` = [x, y, w, h] as fractions, else the centre at `zoom`) is scaled up and redrawn
+    refine    the whole picture is redrawn at `strength` (sharpen a blurry capture, an upscaled crop)"""
+    if kind not in IDEOGRAM_KINDS:
+        raise ValueError(f"unknown edit {kind}")
+    sw, sh = src_size
+    w, h = snap32(sw), snap32(sh)
+    g = Graph()
+    unet = g.add("UNETLoader", "Ideogram 4.6", unet_name=models["unet"], weight_dtype="default")
+    clip = g.add("CLIPLoader", "Qwen3-VL text encoder", clip_name=models["clip"],
+                 type=models.get("clip_type", "ideogram4"), device="default")
+    vae = g.add("VAELoader", "VAE", vae_name=models["vae"])
+    model = _lora_chain(g, [unet, 0], list(extra_loras or []) + list(models.get("loras") or []), "edit")
+    src = g.add("LoadImage", "Picture to change", image=source)
+    original = [g.add("ImageScale", "Picture size", image=[src, 0], upscale_method="lanczos", width=w, height=h,
+                      crop="disabled"), 0]
+    image, m = original, None
+    if kind == "inpaint":
+        if not mask:
+            raise ValueError("inpaint needs a mask")
+        lm = g.add("LoadImageMask", "Painted area", image=mask, channel="red")
+        mi = g.add("MaskToImage", "Mask as image", mask=[lm, 0])
+        ms = g.add("ImageScale", "Mask size", image=[mi, 0], upscale_method="bilinear", width=w, height=h,
+                   crop="disabled")
+        m = [g.add("ImageToMask", "Mask", image=[ms, 0], channel="red"), 0]
+        if grow:
+            m = [g.add("GrowMask", "Grow", mask=m, expand=int(grow), tapered_corners=True), 0]
+        if feather:
+            f = int(feather)
+            m = [g.add("FeatherMask", "Feather", mask=m, left=f, top=f, right=f, bottom=f), 0]
+    elif kind == "zoom_out":
+        px, py = round(sw * (zoom - 1) / 2), round(sh * (zoom - 1) / 2)
+        pad = g.add("ImagePadForOutpaint", "Add border", image=[src, 0], left=px, top=py, right=px, bottom=py,
+                    feathering=int(feather))
+        image = original = [g.add("ImageScale", "Padded size", image=[pad, 0], upscale_method="lanczos", width=w,
+                                  height=h, crop="disabled"), 0]
+        mi = g.add("MaskToImage", "Border as image", mask=[pad, 1])
+        ms = g.add("ImageScale", "Border size", image=[mi, 0], upscale_method="bilinear", width=w, height=h,
+                   crop="disabled")
+        m = [g.add("ImageToMask", "Border mask", image=[ms, 0], channel="red"), 0]
+        if grow:          # repaint a strip of the old edge too, so the join leaves no line
+            m = [g.add("GrowMask", "Grow into the picture", mask=m, expand=int(grow) * 2, tapered_corners=True), 0]
+    elif kind == "zoom_in":
+        if box:
+            bx, by_, bw, bh = (float(v) for v in box)
+            cw, ch = max(32, round(sw * bw)), max(32, round(sh * bh))
+            cx, cy = min(max(0, round(sw * bx)), sw - cw), min(max(0, round(sh * by_)), sh - ch)
+        else:
+            cw, ch = max(32, round(sw / zoom)), max(32, round(sh / zoom))
+            cx, cy = (sw - cw) // 2, (sh - ch) // 2
+        crop = g.add("ImageCrop", "Closer crop", image=[src, 0], width=cw, height=ch, x=cx, y=cy)
+        image = original = [g.add("ImageScale", "Crop enlarged", image=[crop, 0], upscale_method="lanczos", width=w,
+                                  height=h, crop="disabled"), 0]
+    pictures = [image] + [[g.add("LoadImage", f"reference {i}", image=name), 0] for i, name in enumerate(refs[:4], 2)]
+    caption = None
+    if magic:
+        lora = g.add("LoraLoader", "Magic prompt LoRA", model=[unet, 0], clip=[clip, 0],
+                     lora_name=models["magic_lora"], strength_model=0.0, strength_clip=1.0)
+        size = g.add("GetImageSize", "Size", image=image)
+        mp = {"clip": [lora, 1], "prompt": prompt, "seed": int(seed) % (2 ** 63), "max_length": 8192,
+              "temperature": 0.7, "top_k": 20, "top_p": 0.8, "width": [size, 0], "height": [size, 1]}
+        for i, pic in enumerate(pictures, 1):
+            mp[f"images.image{i}"] = pic
+        magic_node = g.add("Ideogram46MagicPrompt", "Magic prompt (edit caption)", **mp)
+        caption = g.add("PreviewAny", "Caption", source=[magic_node, 0])
+        text = [magic_node, 0]
+    else:
+        text = ideogram_caption(prompt)
+    enc = g.add("CLIPTextEncode", "Caption (no LoRA)", clip=[clip, 0], text=text)
+    rl = {"positive": [enc, 0], "vae": [vae, 0], "resolution": "keep resolution"}
+    for i, pic in enumerate(pictures):
+        rl[f"images.image{i}"] = pic
+    ref = g.add("ReferenceMultiLatent", "Reference latents", **rl)
+    sigmas = [g.add("Ideogram4Scheduler", "Ideogram 4.6 schedule", steps=int(steps), width=w, height=h, mu=1.25,
+                    std=2.25, alpha=0.25), 0]
+    if kind == "instruct":
+        latent = [ref, 2]
+    else:
+        latent = [g.add("VAEEncode", "Picture latent", pixels=image, vae=[vae, 0]), 0]
+        if m is not None:
+            latent = [g.add("SetLatentNoiseMask", "Only the marked area", samples=latent, mask=m), 0]
+        elif float(strength) < 1.0:
+            sigmas = [g.add("SplitSigmasDenoise", "Redraw strength", sigmas=sigmas, denoise=float(strength)), 1]
+    guider = g.add("BasicGuider", "Guider", model=model, conditioning=[ref, 0])
+    sampler = g.add("KSamplerSelect", "Sampler", sampler_name="euler")
+    noise = g.add("RandomNoise", "Noise", noise_seed=int(seed) % (2 ** 63))
+    ks = g.add("SamplerCustomAdvanced", "Sample", noise=[noise, 0], guider=[guider, 0], sampler=[sampler, 0],
+               sigmas=sigmas, latent_image=latent)
+    out = [g.add("VAEDecode", "Decode", samples=[ks, 0], vae=[vae, 0]), 0]
+    if snapback and kind in ("inpaint", "instruct", "zoom_out"):
+        sb = {"image": out, "reference": original, "change_threshold": 15.0, "blur": 8.0, "feather": 60.0,
+              "shade_match": True}
+        if m is not None:
+            sb["mask"] = m
+        out = [g.add("Ideogram46Snapback", "Snapback (unchanged pixels stay)", **sb), 0]
+    save = g.add("SaveImage", "Save", images=out, filename_prefix=prefix)
+    return g.nodes, save, caption
+
+
 def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: str | None, last: str | None,
        refs: list[str], p1: dict, p2: dict, render: dict, seed: int, seed2: int, previews: dict | None,
-       prefix: str, fps: int = 24, tail: str | None = None) -> tuple[dict, str, dict]:
+       prefix: str, fps: int = 24, tail: str | None = None,
+       mids: list[tuple[str, int]] | None = None, audios: list[str] | None = None) -> tuple[dict, str, dict]:
     """(graph, save node id, {preview node id: 'pass 1' | 'pass 2'}).
+
+    `audios` (up to 3) are voice samples, <Audio 1>.. in the prompt: each speaker keeps their voice from clip to clip.
 
     mode 'chain' continues the previous clip: `tail` is its last frames (an uploaded .mp4 with its sound, or a
     still image), pinned at frame 0 of this clip; `refs` are character sheets for people new to the shot.
@@ -238,8 +375,10 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
         labels[pv1] = "pass 1"
 
     img_first = g.add("LoadImage", "First frame", image=first) if mode in ("i2va", "fl2va") else None
-    img_last = g.add("LoadImage", "Last frame", image=last) if mode == "fl2va" else None
+    img_last = g.add("LoadImage", "Last frame", image=last) if mode == "fl2va" or (mode == "chain" and last) else None
     ref_nodes = [g.add("LoadImage", f"Reference picture {i + 1}", image=r) for i, r in enumerate(refs[:9])]
+    mid_nodes = [(g.add("LoadImage", f"Frame at {i}", image=m), i) for m, i in mids or []]
+    audio_nodes = [g.add("LoadAudio", f"Voice sample {i + 1}", audio=a) for i, a in enumerate((audios or [])[:3])]
     tail_images = tail_audio = None
     if mode == "chain":
         if not tail:
@@ -260,6 +399,8 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
                   "height": h, "length": int(frames), "ref_image_size": render.get("ref_image_size", "match")}
         for i, rn in enumerate(ref_nodes):
             inputs[f"ref_images.ref_image_{i}"] = [rn, 0]
+        for i, an in enumerate(audio_nodes):
+            inputs[f"ref_audios.ref_audio_{i}"] = [an, 0]
         enc = g.add("MiniMaxH3ReferenceToVideo", title, **inputs)
         positive = [enc, 0]
         if tail_images:
@@ -272,6 +413,10 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
             positive = [g.add("MiniMaxH3AddGuide", f"Pin first frame ({title})", positive=positive,
                               latent=[enc, 1], vae=[vae, 0], audio_vae=[avae, 0], image=[img_first, 0],
                               frame_idx=0), 0]
+        for node, idx in mid_nodes:
+            positive = [g.add("MiniMaxH3AddGuide", f"Pin frame {idx} ({title})", positive=positive,
+                              latent=[enc, 1], vae=[vae, 0], audio_vae=[avae, 0], image=[node, 0],
+                              frame_idx=int(idx)), 0]
         if img_last:
             positive = [g.add("MiniMaxH3AddGuide", f"Pin last frame ({title})", positive=positive,
                               latent=[enc, 1], vae=[vae, 0], audio_vae=[avae, 0], image=[img_last, 0],
@@ -325,7 +470,7 @@ def h3(*, mode: str, prompt: str, frames: int, width: int, height: int, first: s
 # --------------------------------------------------------------------------------------------- validation
 _CHECKED = {  # class_type -> inputs that name a model file
     "UNETLoader": ("unet_name",), "CLIPLoader": ("clip_name",), "VAELoader": ("vae_name",),
-    "LoraLoaderModelOnly": ("lora_name",), "LatentUpscaleModelLoader": ("model_name",),
+    "LoraLoaderModelOnly": ("lora_name",), "LoraLoader": ("lora_name",), "LatentUpscaleModelLoader": ("model_name",),
     "ModelPreviewOverrideKJ": ("tiny_vae",),
 }
 
@@ -402,9 +547,16 @@ def tts(*, text: str, seed: int, prefix: str, voice: dict | None = None, referen
     return g.nodes, save
 
 
+# MMAudio's Synchformer needs 16 frames at 25 fps (0.64 s). A shorter request leaves it no segment and the job dies
+# with "cannot reshape tensor of 0 elements". We generate at least this much; the mix cuts it to the wanted length.
+SFX_MIN_S = 0.7
+
+
 def sfx(*, prompt: str, negative: str, duration: float, models: dict, seed: int, prefix: str,
         video: str | None = None) -> tuple[dict, str]:
-    """A sound effect from a prompt (MMAudio); with `video` (an uploaded clip) it follows the picture."""
+    """A sound effect from a prompt (MMAudio); with `video` (an uploaded clip) it follows the picture.
+    The sound is at least SFX_MIN_S long, and `video` must be too (MMAudio shortens the sound to the picture)."""
+    duration = max(float(duration), SFX_MIN_S)
     g = Graph()
     model = g.add("MMAudioModelLoader", "MMAudio", mmaudio_model=models["sfx_model"], base_precision="fp16")
     feats = g.add("MMAudioFeatureUtilsLoader", "MMAudio features", vae_model=models["sfx_vae"],

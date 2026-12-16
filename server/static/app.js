@@ -67,6 +67,36 @@ function toast(msg, kind = "") {
 async function act(fn, ok) {
   try { const r = await fn(); if (ok) toast(ok, "ok"); return r; } catch (e) { toast(e.message, "err"); throw e; }
 }
+// A character's voice sample (project.json voices[cid]): H3 gets it in every clip where they speak.
+// opts: {pid, P, cid, name, onDone(view)}; P is the project view (voices, shots, render, series).
+function voiceBox({ pid, P, cid, name, onDone }) {
+  const v = (P.voices || {})[cid];
+  const on = (P.render || {}).voice_refs === "auto";
+  const put = (file) => act(() => API.put(`/api/projects/${pid}/voices/${encodeURIComponent(cid)}`, { file }), file ? "Voice saved" : "Voice removed").then(onDone);
+  const clips = Object.entries(P.shots || {}).filter(([, st]) => st.clip?.file).map(([sid]) => sid);
+  const upInp = h("input", { type: "file", accept: "audio/*", class: "hidden", onchange: async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const r = await act(() => API.upload(`/api/projects/${pid}/uploads/audio?kind=voice`, f));
+    await put(r.file); } });
+  function fromClip() {
+    const o = { shot: clips[0], start: 0, end: 4 };
+    const body = h("div", { class: "grid g3" },
+      field("Shot", sel(clips, o.shot, (x) => (o.shot = x))),
+      field("From (s)", num(o.start, (x) => (o.start = x ?? 0), { min: 0, step: 0.1 })),
+      field("To (s)", num(o.end, (x) => (o.end = x ?? 0), { min: 0, step: 0.1 }), "2–5 s where only they speak"));
+    modal(`Voice of ${name} from a clip`, body, [["Use it", async () => {
+      const r = await act(() => API.post(`/api/projects/${pid}/sound/voice_from_clip`, o));
+      await put(r.file); }, "primary"]]);
+  }
+  const how = !v ? null : v.series ? "from the series" : v.user ? "your sample" : v.from ? `from ${String(v.from).replace(`${pid}-`, "").toUpperCase()}` : v.shot ? `kept from ${v.shot}` : "";
+  return h("div", { class: "voicebox", title: "H3 gets this sample in every clip where they speak, so the voice stays the same" },
+    h("div", { class: "small" }, h("b", {}, "Voice sample "), v ? h("span", { class: "muted" }, `${how}${v.length ? ` · ${v.length} s` : ""}`) : h("span", { class: "muted" }, on ? "kept from their first line alone" : "off for this film (Render → Voices)")),
+    v ? h("audio", { controls: true, preload: "none", src: API.file(pid, v.file) }) : null,
+    h("div", { class: "row", style: { gap: "4px", flexWrap: "wrap" } },
+      h("label", { class: "btn sm" }, "↑ Upload voice", upInp),
+      clips.length ? h("button", { class: "sm", onclick: fromClip }, "✂ From a clip") : null,
+      v ? h("button", { class: "sm ghost", onclick: () => put("") }, "✕ Stop using") : null));
+}
 function modal(title, body, buttons = [], wide = false) {
   const back = h("div", { class: "modal-back" });
   const close = () => back.remove();
@@ -254,12 +284,13 @@ let cleanup = [];
 async function render() {
   cleanup.forEach((f) => f()); cleanup = [];
   const hash = location.hash || "#/";
-  $$("#nav a").forEach((a) => a.classList.toggle("active", hash === a.getAttribute("href") || (a.dataset.nav === "projects" && hash.startsWith("#/p/")) || (a.dataset.nav === "new" && hash.startsWith("#/new")) || (a.dataset.nav === "guides" && hash.startsWith("#/guides")) || (a.dataset.nav === "settings" && hash.startsWith("#/settings"))));
+  $$("#nav a").forEach((a) => a.classList.toggle("active", hash === a.getAttribute("href") || (a.dataset.nav === "projects" && hash.startsWith("#/p/")) || (a.dataset.nav === "new" && hash.startsWith("#/new")) || (a.dataset.nav === "guides" && hash.startsWith("#/guides")) || (a.dataset.nav === "settings" && hash.startsWith("#/settings")) || (a.dataset.nav === "channel" && hash.startsWith("#/channel"))));
   const main = $("#main"); main.innerHTML = ""; main.scrollTop = 0;
   for (const [re, fn] of routes) { const m = hash.match(re); if (m) { try { await fn(main, ...m.slice(1)); } catch (e) { main.append(h("div", { class: "notice err" }, e.message)); } renderMini(); return; } }
   main.append(h("div", { class: "empty" }, "Not found"));
 }
 window.addEventListener("hashchange", render);
+route(/^#\/channel(?:\/([a-z0-9-]+))?(?:\/(\w+))?$/, (main, a, b) => channelPage(main, a, b));   // the Channel tab (channel.js): #/channel/<tab> or #/channel/<channel id>/<tab>
 
 // ================================================================================ projects page
 route(/^#\/$/, async (main) => {
@@ -285,6 +316,20 @@ route(/^#\/$/, async (main) => {
   let t; cleanup.push(on((m) => { if (m.kind === "state") { clearTimeout(t); t = setTimeout(load, 400); } }));
 });
 
+// One line per person: their state at the start → at the end of the shot (only when the plan has end states).
+function stateSummary(sh, chars) {
+  if (!(sh.blocking_end || []).length) return null;
+  const name = (id) => (chars.find((c) => c.id === id) || {}).name || id;
+  const one = (b) => b ? [b.visible, b.posture, b.place, b.holding_left && `L: ${b.holding_left}`, b.holding_right && `R: ${b.holding_right}`, b.attire, b.face_visible === false ? "face hidden" : ""].filter(Boolean).join(", ") : "—";
+  const ends = Object.fromEntries((sh.blocking_end || []).map((b) => [b.character, b]));
+  const ids = [...new Set([...(sh.blocking || []).map((b) => b.character), ...Object.keys(ends)])];
+  return h("div", { class: "small muted state-sum" }, ids.map((id) => {
+    const a = (sh.blocking || []).find((b) => b.character === id), e = ends[id];
+    const same = a && e && JSON.stringify(a) === JSON.stringify(e);
+    return h("div", {}, h("b", {}, name(id) + ": "), one(a), same ? " (no change)" : [" → ", one(e)]);
+  }));
+}
+
 // ================================================================================ render options form
 const RES_LABELS = { "480p": "480p (fast)", "544p": "544p", "768p": "768p (H3 native)", custom: "Custom" };
 function estimate(r, sizes, nShots) {
@@ -303,7 +348,8 @@ function renderOptionsForm(r, onChange, opts = {}) {
   async function updSummary() {
     try {
       const sz = await API.post("/api/sizes", r);
-      const n = Math.max(1, Math.round(r.target_length_s / sz.shot_seconds));
+      const auto = r.length_mode === "auto";
+      const n = auto ? Math.max(1, Math.round((r.max_film_length_s || 60) / sz.shot_seconds)) : Math.max(1, Math.round(r.target_length_s / sz.shot_seconds));
       const est = estimate(r, sz, n);
       summary.innerHTML = "";
       summary.append(
@@ -311,8 +357,8 @@ function renderOptionsForm(r, onChange, opts = {}) {
         r.output_resize !== "none" ? h("div", {}, h("b", {}, `${sz.output[0]}×${sz.output[1]}`), h("span", {}, "film after resize")) : null,
         h("div", {}, h("b", {}, `${sz.keyframe[0]}×${sz.keyframe[1]}`), h("span", {}, "keyframes")),
         h("div", {}, h("b", {}, `${sz.shot_frames} frames`), h("span", {}, `= ${sz.shot_seconds}s per shot (5+17n)`)),
-        h("div", {}, h("b", {}, `≈ ${n} shots`), h("span", {}, `for ${r.target_length_s}s`)),
-        h("div", {}, h("b", {}, `≈ ${fmtTime(est.total)}`), h("span", {}, `GPU time (rough: ${fmtTime(est.clip)}/clip)`)));
+        auto ? h("div", {}, h("b", {}, "length"), h("span", {}, r.max_film_length_s ? `chosen by the writer, under ${r.max_film_length_s}s` : "chosen by the writer")) : h("div", {}, h("b", {}, `≈ ${n} shots`), h("span", {}, `for ${r.target_length_s}s`)),
+        h("div", {}, h("b", {}, `≈ ${fmtTime(est.total)}`), h("span", {}, auto ? `GPU time ${r.max_film_length_s ? "at most" : "for every 60 s"} (rough: ${fmtTime(est.clip)}/clip)` : `GPU time (rough: ${fmtTime(est.clip)}/clip)`)));
       if (r.pass2_enabled && sz.final[0] * sz.final[1] > 2.2e6 && r.shot_length_s > 8) summary.append(h("span", { class: "badge warn" }, "large pass 2 + long shots: may run out of VRAM"));
     } catch (e) { summary.textContent = e.message; }
   }
@@ -320,7 +366,7 @@ function renderOptionsForm(r, onChange, opts = {}) {
     root.innerHTML = "";
     const sizes = S.defaults?.sizes || {};
     root.append(
-      h("div", { class: "row" }, h("b", {}, "Quality preset"), segmented([["draft", "Draft (fast)"], ["final", "Final"], ["custom", "Custom"]], r.quality || "final", (v) => {
+      h("div", { class: "row" }, h("b", {}, "Quality preset"), segmented([["draft", "Draft (fast)"], ["final", "Final"], ["channel", "Kids channel (9:16)"], ["custom", "Custom"]], r.quality || "final", (v) => {
         if (v !== "custom") Object.assign(r, S.defaults.quality_presets[v]); r.quality = v; onChange(r); draw(); }),
         h("span", { class: "muted small" }, "A preset fills every field below; change any field afterwards.")),
       h("div", { class: "card" }, h("h3", {}, "Picture"),
@@ -342,8 +388,10 @@ function renderOptionsForm(r, onChange, opts = {}) {
           r.pass2_enabled ? field("Pass-2 LoRAs", chk("also run pass 1's LoRAs", r.pass2_inherit_loras, (v) => set("pass2_inherit_loras", v))) : null)),
       h("div", { class: "card" }, h("h3", {}, "Length & shots"),
         h("div", { class: "grid g4" },
-          field("Target film length (s)", num(r.target_length_s, (v) => set("target_length_s", v), { min: 5 })),
-          field("Usual shot length (s)", num(r.shot_length_s, (v) => set("shot_length_s", v), { min: 1, step: 0.5 }), "snapped to 5+17n frames"),
+          field("Length", segmented([["fixed", "Set it"], ["auto", "Let the writer decide"]], r.length_mode || "fixed", (v) => set("length_mode", v, true)), "the writer sizes the story and each shot to what happens"),
+          r.length_mode === "auto" ? field("Longest film (s)", num(r.max_film_length_s || 0, (v) => set("max_film_length_s", v), { min: 0, step: 5 }), "0 = no limit") : null,
+          r.length_mode !== "auto" ? field("Target film length (s)", num(r.target_length_s, (v) => set("target_length_s", v), { min: 5 })) : null,
+          r.length_mode !== "auto" ? field("Usual shot length (s)", num(r.shot_length_s, (v) => set("shot_length_s", v), { min: 1, step: 0.5 }), "snapped to 5+17n frames") : null,
           field("Longest shot (s)", num(r.max_shot_length_s, (v) => set("max_shot_length_s", v), { min: 2, step: 0.5 })),
           field("Pace", segmented([["slow", "Slow"], ["normal", "Normal"], ["fast", "Fast"]], r.pace || "normal", (v) => set("pace", v)), "Shapes dialogue and action per shot. Applies to the next story/plan: replan to use it on an existing film."),
           field("Clip mode", sel([["auto", "Hybrid: i2va, fl2va when continuous"], ["i2va", "i2va for every shot"], ["fl2va", "fl2va for every shot"], ["ref2va", "ref2va (refs, no keyframe)"], ["t2va", "t2va (prompt only)"]], r.clip_mode, (v) => set("clip_mode", v))),
@@ -356,13 +404,23 @@ function renderOptionsForm(r, onChange, opts = {}) {
           field("Overlap (frames)", num(r.chain_overlap_frames ?? 22, (v) => set("chain_overlap_frames", v), { min: 1, max: 56 }), "22 = last frames with sound; 1 = a still"),
           field("Character sheets", sel([["entering", "Only people new to the shot"], ["all", "Everyone in the shot"]], r.chain_refs || "entering", (v) => set("chain_refs", v))),
           field("New-angle steps / CFG", h("div", { class: "row" }, num(r.reangle_steps ?? 30, (v) => set("reangle_steps", v), { min: 4, max: 60 }), num(r.reangle_cfg ?? 3, (v) => set("reangle_cfg", v), { min: 1, max: 10, step: 0.5 })), "draft + turbo uses the turbo settings"))),
+      h("div", { class: "card" }, h("h3", {}, "Characters through a shot"),
+        h("div", { class: "grid g4" },
+          field("Start & end state", chk("the plan stores each person at the start and the end of every shot", !!r.end_state, (v) => set("end_state", v)), "where they are, what they hold and wear, how much of them shows; the next shot starts from the end. Applies to the next plan."),
+          field("Character pictures show", sel([["face", "Face close-up (body and clothes from the prompts)"], ["outfit", "Full body in the usual outfit"]], r.character_sheet || "outfit", (v) => set("character_sheet", v)), "face close-up: each keyframe and clip prompt says the body, height and clothes (the character's body and wardrobe, or the shot's attire). Changing it redoes the character pictures, keyframes and clips. An episode always uses its series' choice."),
+          field("Video references", sel([["off", "Only the first frame (old behaviour)"], ["shot", "Everyone in the shot, the place and the props"]], r.clip_refs || "off", (v) => set("clip_refs", v)), "their pictures go to the video model, so clothes, faces, place and objects stay the same (up to 9; a little slower)"),
+          field("Middle frames", chk("paint and lock a frame the plan sets inside a shot", !!r.mid_frames, (v) => set("mid_frames", v))),
+          field("A face that comes into view", sel([["off", "Do nothing (old behaviour)"], ["refs", "Give the video model their picture"], ["end_keyframe", "Also paint the last frame, face visible"]], r.reveal_fix || "off", (v) => set("reveal_fix", v)), "for shots that start on the legs or the back and tilt up or turn round"),
+          field("Places", sel([[1, "One picture per place (old behaviour)"], [2, "Also the opposite side, for reverse shots"]], Number(r.location_views || 1), (v) => set("location_views", Number(v))), "a reverse shot (the other side of a conversation) uses the second picture, so the room keeps its furniture and heights. Applies to the next plan for reverse shots."),
+          field("Voices", sel([["off", "H3 invents each voice (old behaviour)"], ["auto", "Keep one voice sample per speaker"]], r.voice_refs || "off", (v) => set("voice_refs", v)), "a clean 2–5 s sample is cut from each person's first line spoken alone and given to the video model in every later clip where they speak (Cast → voice sample to change it)"),
+          field("Speech pace (s per word)", num(r.speech_rate_s_per_word ?? 0, (v) => set("speech_rate_s_per_word", v), { min: 0, max: 1, step: 0.01 }), "talking shots get time for their words (0.28 suits English; 0 = no check). Too-short shots go back to the planner; long silences are flagged. Applies to the next plan."))),
       h("div", { class: "card" }, h("h3", {}, "Anatomy (shots where people touch)"),
-        h("div", { class: "muted small", style: { marginBottom: "6px" } }, "A shot with a `contact` in its blocking gets real CFG, more steps, no turbo LoRA, several candidates and a stronger negative prompt."),
+        h("div", { class: "muted small", style: { marginBottom: "6px" } }, "A shot with a `contact` in its blocking gets real CFG, more steps, no turbo LoRA, a stronger negative prompt and, if set, a different number of images."),
         h("div", { class: "grid g4" },
           field("Contact boost", chk("use these settings", r.contact_boost !== false, (v) => set("contact_boost", v))),
           field("CFG", num(r.contact_cfg ?? 3, (v) => set("contact_cfg", v), { min: 1, max: 10, step: 0.5 }), "above 1 so the negative prompt works"),
           field("Steps", num(r.contact_steps ?? 20, (v) => set("contact_steps", v), { min: 4, max: 60 })),
-          field("Candidates", num(r.contact_candidates ?? 3, (v) => set("contact_candidates", v), { min: 1, max: 4 }))),
+          field("Images for these shots", sel([[0, "Same as other shots"], [1, "1"], [2, "2"], [3, "3"], [4, "4"]], r.contact_candidates ?? 3, (v) => set("contact_candidates", Number(v))), "how many pictures to paint for each shot where people touch")),
         field("Extra negative prompt", area(r.contact_negative ?? "", (v) => set("contact_negative", v), { rows: 2 }))),
       h("div", { class: "card" }, h("h3", {}, "Keyframes (Qwen Image 2.1)"),
         h("div", { class: "grid g4" },
@@ -374,7 +432,7 @@ function renderOptionsForm(r, onChange, opts = {}) {
           field("Sampler", sel(comfy.samplers || [r.qwen_sampler], r.qwen_sampler, (v) => set("qwen_sampler", v))),
           field("Scheduler", sel(comfy.schedulers || [r.qwen_scheduler], r.qwen_scheduler, (v) => set("qwen_scheduler", v))),
           field("Turbo LoRA", chk("8-step turbo (faster, softer)", r.qwen_turbo, (v) => set("qwen_turbo", v))),
-          field("Candidates per keyframe", sel([1, 2, 3, 4], r.keyframe_candidates, (v) => set("keyframe_candidates", Number(v))), "pick the best in the gallery"),
+          field("Images per keyframe", sel([1, 2, 3, 4], r.keyframe_candidates, (v) => set("keyframe_candidates", Number(v))), "pick the best in the gallery; the reviewer may also repaint a rejected one (Redo tries)"),
           field("Reference resolution", num(r.qwen_ref_resolution, (v) => set("qwen_ref_resolution", v), { step: 32 }))),
         field("Negative prompt", area(r.qwen_negative, (v) => set("qwen_negative", v), { rows: 2 }))),
       h("div", { class: "card" }, h("h3", {}, "Sound & output"),
@@ -387,6 +445,8 @@ function renderOptionsForm(r, onChange, opts = {}) {
           field("Codec", sel([["libx264", "H.264"], ["libx265", "H.265"], ["h264_nvenc", "H.264 (NVENC)"]], r.codec, (v) => set("codec", v))),
           field("Quality (CRF)", num(r.crf, (v) => set("crf", v), { min: 0, max: 40 }), "lower = better"),
           field("Title card", chk("show the title first", r.title_card, (v) => set("title_card", v, true))),
+          field("Quiet joins", chk("smooth the sound where a chained shot joins the next", !!r.smooth_joins, (v) => set("smooth_joins", v)), "only where both sides hold ambience; joins with speech, music or a loud sound stay as they are"),
+          field("Subtitles", chk("write <Title>.srt next to the film", !!r.subtitles, (v) => set("subtitles", v)), "from the script's lines and the narration, timed to where speech is heard"),
           r.title_card ? field("Title card (s)", num(r.title_card_s, (v) => set("title_card_s", v), { step: 0.5 })) : null)),
       summary);
     updSummary();
@@ -442,6 +502,21 @@ function stageEditor(stage, m, comfy, onChange, opts = {}) {
     h("div", { class: "small muted", style: { marginTop: "10px" } }, stage === "video_pass2" ? "LoRA stack (the turbo LoRA is the first row; the text encoder and VAEs are pass 1's)" : "LoRA stack (applied in order)"),
     loraStack(m.loras, comfy, engine, ch, opts.rating));
 }
+function editModelsCard(m, comfy, onChange) {
+  const ch = () => onChange();
+  return h("div", { class: "stage" },
+    h("div", { class: "stage-head" }, h("b", {}, "Image edits & panoramas"), h("span", { class: "muted small" }, "the ✎ Edit window; the camera-orbit edit always uses Qwen + the multi-angle LoRA")),
+    h("div", { class: "grid g3" },
+      field("Engine", sel([["ideogram", "Ideogram 4.6 Dev (instruction edits + snapback)"], ["qwen", "Qwen Image 2.1 (the keyframe model)"]], m.engine, (v) => { m.engine = v; ch(); })),
+      field("Ideogram model (UNET)", modelSel(comfy.unets, m.unet, (v) => { m.unet = v; ch(); })),
+      field("Text encoder (Qwen3-VL 8B)", modelSel(comfy.clips, m.clip, (v) => { m.clip = v; ch(); })),
+      field("VAE", modelSel(comfy.vaes, m.vae, (v) => { m.vae = v; ch(); })),
+      field("Magic prompt LoRA", modelSel(comfy.loras, m.magic_lora, (v) => { m.magic_lora = v; ch(); })),
+      field("Magic prompt", chk("write the edit caption with the LoRA", m.magic_prompt !== false, (v) => { m.magic_prompt = v; ch(); }), "off = the instruction goes in a fixed JSON caption"),
+      field("Steps", num(m.steps ?? 12, (v) => { m.steps = v; ch(); }, { min: 4, max: 50 }), "12 is the model's default"),
+      field("Snapback", chk("keep every pixel the edit didn't change", m.snapback !== false, (v) => { m.snapback = v; ch(); })),
+      field("Panorama width (px)", num(m.panorama_width ?? 2048, (v) => { m.panorama_width = v; ch(); }, { min: 1024, max: 4096, step: 512 }), "height is half; 2048 is quick, 3072 is sharper")));
+}
 function modelsEditor(models, comfy, onChange, opts = {}) {
   const root = h("div", { class: "col", style: { gap: "12px" } });
   const presets = opts.presets || {};
@@ -456,7 +531,8 @@ function modelsEditor(models, comfy, onChange, opts = {}) {
       h("div", { class: "grid g2" }, ["video_pass1", "video_pass2"].map((s) => stageEditor(s, models[s], comfy, onChange, opts))),
       h("div", { class: "stage" }, h("div", { class: "stage-head" }, h("b", {}, "Qwen turbo LoRA"), h("span", { class: "muted small" }, "used on every image stage when “Turbo LoRA” is on")),
         h("div", { class: "grid g2" }, field("LoRA", modelSel(comfy.loras, models.qwen_turbo_lora?.name, (v) => { models.qwen_turbo_lora = { ...(models.qwen_turbo_lora || {}), name: v }; onChange(); })),
-          field("Strength", num(models.qwen_turbo_lora?.strength ?? 1, (v) => { models.qwen_turbo_lora.strength = v; onChange(); }, { step: 0.05 })))));
+          field("Strength", num(models.qwen_turbo_lora?.strength ?? 1, (v) => { models.qwen_turbo_lora.strength = v; onChange(); }, { step: 0.05 })))),
+      models.edit ? editModelsCard(models.edit, comfy, onChange) : null);
   }
   draw();
   return root;
@@ -534,7 +610,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     header.innerHTML = "";
     const st = P.state; const s = st.status;
     const idx = STAGES.findIndex(([k]) => k === st.stage);
-    const titleInp = h("input", { value: P.title || P.plan?.title || pid, style: { fontSize: "20px", fontWeight: 600, background: "transparent", border: "1px solid transparent", padding: "2px 6px", width: "auto", minWidth: "260px" } });
+    const titleInp = h("input", { value: P.title || P.plan?.title || pid, style: { fontSize: "20px", fontWeight: 600, background: "transparent", border: "1px solid transparent", padding: "2px 6px", width: "auto", minWidth: "min(260px, 100%)", maxWidth: "100%" } });
     titleInp.addEventListener("focus", () => (titleInp.style.borderColor = "var(--line2)"));
     titleInp.addEventListener("blur", () => (titleInp.style.borderColor = "transparent"));
     titleInp.addEventListener("change", async () => { P = await act(() => API.patch(`/api/projects/${pid}`, { title: titleInp.value }), "Title saved — the film file follows it"); drawHeader(); });
@@ -546,6 +622,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       ctl.append(h("button", { class: "primary", onclick: () => act(() => API.post(`/api/projects/${pid}/approve`, { what }), "Approved — continuing") }, what === "plan" ? "✓ Approve plan" : "✓ Approve keyframes & render"));
     }
     if (s !== "refused") ctl.append(h("button", { onclick: () => restartDialog(pid, P, (np) => { P = np; drawHeader(); }) }, "⟲ Restart from…"));
+    if (P.film?.file) ctl.append(window.shareButton(pid, P));
     if (P.film?.file) ctl.append(h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "▶ Review film")));
     header.append(
       h("div", { class: "page-head" }, SI ? h("a", { href: `#/p/${SI.id}/episodes`, class: "muted" }, `← ${SI.title} · E${String(SI.number).padStart(2, "0")}`) : h("a", { href: "#/", class: "muted" }, "← Projects"), titleInp, statusBadge(st), ratingBadge(P.rating, P.rating_reasons), h("div", { class: "grow" }), ctl),
@@ -607,8 +684,12 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     sound() { return renderSoundTab(pid, P, fileUrl); },
     film() {
       if (!P.film?.file) return h("div", { class: "empty" }, "The film isn't assembled yet.");
+      const subs = P.film.subtitles;
       return h("div", { class: "col" }, h("video", { src: fileUrl(P.film.file), controls: true, style: { width: "100%", maxHeight: "70vh", background: "#000", borderRadius: "10px" } }),
         h("div", { class: "row" }, h("b", {}, P.film.file), h("div", { class: "grow" }), h("a", { href: fileUrl(P.film.file), download: P.film.file.split("/").pop() }, h("button", {}, "↓ Download")),
+          subs ? h("a", { href: fileUrl(subs), download: subs.split("/").pop(), title: "subtitles from the script's lines and the narration, timed to the speech" }, h("button", {}, "↓ Subtitles (.srt)")) : null,
+          h("button", { class: "ghost", title: "write the subtitles again from the current plan and sound", onclick: async () => { await act(() => API.post(`/api/projects/${pid}/film/subtitles`), "Subtitles written"); reload(); } }, subs ? "↻ Subtitles" : "Make subtitles"),
+          window.shareButton(pid, P),
           h("a", { href: `#/p/${pid}/review` }, h("button", { class: "primary" }, "Review with timeline & comments"))));
     },
     settings() { return projectSettings(); },
@@ -638,12 +719,16 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     const seriesTag = (kind, id) => (seriesKeys.has(`${kind}:${id}`) ? h("span", { class: "badge acc", style: { marginLeft: "4px" } }, "series") : null);
     const charTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Age · height", "Look (face, hair, marks)", "Body", "Wardrobe", "Voice"].map((t) => h("th", {}, t))),
       chars.map((c) => { const la = lockAttr("character", c.id); return h("tr", {}, h("td", { style: { width: "150px" } }, txt(c.name, (v) => { c.name = v; mark(); }, la), h("div", { class: "faint small mono" }, c.id, seriesTag("character", c.id))),
-        h("td", { style: { width: "90px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0, ...la }), num(c.height_cm, (v) => { c.height_cm = v; mark(); }, { min: 50, max: 250, placeholder: "cm", ...la })),
+        h("td", { style: { width: "90px" } }, num(c.age, (v) => { c.age = v; mark(); }, { min: 0, ...la }), num(c.height_cm, (v) => { c.height_cm = v; mark(); }, { min: 50, max: 250, placeholder: "cm", ...la }),
+          h("div", { title: "an animal or other non-human character: its picture shows the whole body instead of a face close-up" }, seriesKeys.has(`character:${c.id}`) ? (c.creature ? h("span", { class: "faint small" }, "animal / creature") : null) : chk("animal / creature", !!c.creature, (v) => { c.creature = v; mark(); }))),
         h("td", {}, area(c.description, (v) => { c.description = v; mark(); }, { rows: 3, ...la })),
         h("td", {}, area(c.body || "", (v) => { c.body = v; mark(); }, { rows: 3, placeholder: "build, proportions, posture", ...la })), h("td", {}, area(c.wardrobe, (v) => { c.wardrobe = v; mark(); }, { rows: 3, ...la })),
         h("td", { style: { width: "180px" } }, area(c.voice, (v) => { c.voice = v; mark(); }, { rows: 3, ...la }))); }));
     const locTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Description"].map((t) => h("th", {}, t))),
       locs.map((l) => { const la = lockAttr("location", l.id); return h("tr", {}, h("td", { style: { width: "200px" } }, txt(l.name, (v) => { l.name = v; mark(); }, la), h("div", { class: "faint small mono" }, l.id, seriesTag("location", l.id))), h("td", {}, area(l.description, (v) => { l.description = v; mark(); }, { rows: 2, ...la }))); }));
+    plan.props = plan.props || [];
+    const propTable = h("table", { class: "shot-table" }, h("tr", {}, ["Name", "Description (shape, size, colour, material)"].map((t) => h("th", {}, t))),
+      plan.props.map((x) => h("tr", {}, h("td", { style: { width: "200px" } }, txt(x.name, (v) => { x.name = v; mark(); }), h("div", { class: "faint small mono" }, x.id)), h("td", {}, area(x.description, (v) => { x.description = v; mark(); }, { rows: 2 })))));
     const scenesBox = h("div", {});
     function shotRow(sc, sh, i) {
       sh.overrides = sh.overrides || {};
@@ -659,21 +744,33 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
             h("button", { class: "ghost sm", title: "delete shot", onclick: () => { sc.shots.splice(i, 1); mark(); drawScenes(); } }, "✕"))),
         h("td", { style: { width: "160px" } }, field("Seconds", num(sh.duration_s, (v) => { sh.duration_s = v; mark(); drawScenes(); }, { step: 0.5, min: 1 }), `${frames} frames`),
           field("Characters", chipBox),
+          (plan.props || []).length ? field("Props", h("div", { class: "chips" }, plan.props.map((x) => h("span", { class: `chip ${(sh.props || []).includes(x.id) ? "on" : ""}`, onclick: (e) => { const on = (sh.props || []).includes(x.id); sh.props = on ? sh.props.filter((y) => y !== x.id) : [...(sh.props || []), x.id]; e.target.classList.toggle("on", !on); mark(); } }, x.name)))) : null,
           field("Location", sel([["", "scene's"], ...locs.map((l) => [l.id, l.name])], sh.location_id || "", (v) => { sh.location_id = v || null; mark(); })),
           (window._poseList || []).length ? field("Pose", sel([["", "— none —"], ...window._poseList.filter((e) => e.rating !== "adult" || P.rating === "adult").map((e) => [e.id, `${e.title}${e.rating === "adult" ? " (adult)" : ""}`])], sh.pose_id || "", (v) => { sh.pose_id = v; mark(); }), "its picture fixes who is where in the keyframe (people touching)") : null,
           P.render.keyframe_mode === "scene" && i > 0 ? field("Starts as", sel([["keyframe", "new keyframe"], ["continue", "continues previous clip"], ["cut", "cut to new angle"]], sh.start || "keyframe", (v) => { sh.start = v; if (v === "cut" && !sh.camera) sh.camera = { view: "front view", elevation: "eye-level shot", distance: "medium shot" }; mark(); drawScenes(); })) : null,
           P.render.keyframe_mode === "scene" && i > 0 && sh.start === "cut" && sh.camera ? h("div", { class: "col" },
             sel(QMA.views, sh.camera.view, (v) => { sh.camera.view = v; mark(); }), sel(QMA.elevations, sh.camera.elevation, (v) => { sh.camera.elevation = v; mark(); }), sel(QMA.distances, sh.camera.distance, (v) => { sh.camera.distance = v; mark(); })) : null,
-          P.render.keyframe_mode === "scene" ? null : chk("continues into next", sh.continuous_with_next, (v) => { sh.continuous_with_next = v; mark(); })),
+          P.render.keyframe_mode === "scene" ? null : chk("continues into next", sh.continuous_with_next, (v) => { sh.continuous_with_next = v; mark(); }),
+          h("span", { title: "someone is moved or reacts in a close-up or medium shot: the video prompt writes the reaction as it unfolds, eyes first" }, chk("emotional moment", !!sh.emotional, (v) => { sh.emotional = v; mark(); }))),
         h("td", {}, field("Keyframe prompt (first frame)", area(sh.keyframe_prompt, (v) => { sh.keyframe_prompt = v; mark(); }, { rows: 5 })),
           h("details", {}, h("summary", { class: "small muted" }, `Blocking (${(sh.blocking || []).length})`),
             h("div", { class: "muted small" }, "Per person: character, frame, place, posture, facing, holding_left, holding_right, contact (JSON)"),
-            area(JSON.stringify(sh.blocking || [], null, 1), (v) => { try { sh.blocking = JSON.parse(v || "[]"); mark(); } catch (e) { toast("Blocking is not valid JSON", "err"); } }, { rows: 6, class: "mono" }))),
-        h("td", {}, field("Video prompt (action, camera, dialogue, sound)", area(sh.video_prompt, (v) => { sh.video_prompt = v; mark(); }, { rows: 5 }))),
+            area(JSON.stringify(sh.blocking || [], null, 1), (v) => { try { sh.blocking = JSON.parse(v || "[]"); mark(); } catch (e) { toast("Blocking is not valid JSON", "err"); } }, { rows: 6, class: "mono" })),
+          stateSummary(sh, chars)),
+        h("td", {}, field("Video prompt (action, camera, dialogue, sound)", area(sh.video_prompt, (v) => { sh.video_prompt = v; mark(); }, { rows: 5 })),
+          (sh.blocking_end || []).length || P.render.end_state ? h("details", {}, h("summary", { class: "small muted" }, `End state (${(sh.blocking_end || []).length})`),
+            h("div", { class: "muted small" }, "Each person in the LAST frame, same fields as Blocking plus visible / face_visible (JSON). The next shot starts from here."),
+            area(JSON.stringify(sh.blocking_end || [], null, 1), (v) => { try { sh.blocking_end = JSON.parse(v || "[]"); mark(); } catch (e) { toast("End state is not valid JSON", "err"); } }, { rows: 6, class: "mono" }),
+            field("End keyframe prompt (last frame, for a face revealed mid-shot)", area(sh.end_keyframe_prompt || "", (v) => { sh.end_keyframe_prompt = v; mark(); }, { rows: 3 }))) : null,
+          h("details", {}, h("summary", { class: "small muted" }, sh.mid_keyframe ? `Middle frame at ${sh.mid_keyframe.at_s}s` : "Middle frame (none)"),
+            h("div", { class: "muted small" }, "A painted frame locked at a set second inside the shot. Leave the text empty for none."),
+            field("At (seconds)", num(sh.mid_keyframe?.at_s ?? "", (v) => { if (v == null) { sh.mid_keyframe = null; } else { sh.mid_keyframe = { at_s: v, prompt: sh.mid_keyframe?.prompt || "" }; } mark(); }, { step: 0.5, min: 0.3 })),
+            field("What that frame shows", area(sh.mid_keyframe?.prompt || "", (v) => { sh.mid_keyframe = v.trim() ? { at_s: sh.mid_keyframe?.at_s ?? Math.round(sh.duration_s / 2), prompt: v } : null; mark(); }, { rows: 3 })))),
         h("td", { style: { width: "170px" } },
           field("Mode", sel([["", "project's"], "i2va", "fl2va", "ref2va", "t2va"], sh.overrides.mode || "", (v) => { sh.overrides.mode = v || null; mark(); })),
           field("Pass 2", sel([["", "project's"], ["on", "on"], ["off", "off"]], sh.overrides.pass2_enabled == null ? "" : sh.overrides.pass2_enabled ? "on" : "off", (v) => { sh.overrides.pass2_enabled = v === "" ? null : v === "on"; mark(); })),
           field("Seed", num(sh.overrides.seed, (v) => { sh.overrides.seed = v; mark(); }, { placeholder: "auto" })),
+          field("Painted last frame", sel([["", "project's"], ["on", "always"], ["off", "never"]], sh.overrides.end_frame == null ? "" : sh.overrides.end_frame ? "on" : "off", (v) => { sh.overrides.end_frame = v === "" ? null : v === "on"; mark(); }), "never: the clip finds its own ending (use it when the painted last frame keeps getting the clothes wrong)"),
           h("button", { class: "sm", style: { marginTop: "6px" }, onclick: () => shotModels(sh, mark) }, "Models for this shot…",
             (sh.overrides.keyframe_models || sh.overrides.video_pass1_models || sh.overrides.video_pass2_models) ? " ●" : "")));
     }
@@ -695,6 +792,7 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       (P.continuity_warnings || []).length ? h("div", { class: "notice warn" }, h("b", {}, "Continuity: "), (P.continuity_warnings || []).join(" · ")) : null,
       h("div", { class: "card" }, h("h3", {}, "Characters"), h("div", { class: "muted small", style: { marginBottom: "6px" } }, "Ages set the film's rating: all-ages unless every character is 18 or over.", SI ? h("span", {}, " Characters and places marked “series” are edited on the ", h("a", { href: `#/p/${SI.id}/cast` }, "series page"), ".") : null), charTable),
       h("div", { class: "card" }, h("h3", {}, "Locations"), locTable),
+      plan.props.length ? h("div", { class: "card" }, h("h3", {}, "Props"), h("div", { class: "muted small" }, "Objects that matter; each has a picture, given to the keyframes and the video model of every shot that lists it."), propTable) : null,
       scenesBox, saveBar);
   }
   function shotModels(sh, mark) {
@@ -736,14 +834,16 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
     if (Date.now() - (window._poseAt || 0) > 5000) { window._poseAt = Date.now(); API.get("/api/poses").then((r) => { const had = !!window._poseList; window._poseList = r.poses; if (!had) render(); }).catch(() => {}); }
     const wrap = h("div", {});
     const refsGrid = h("div", { class: "media-grid" });
-    const items = [...P.plan.characters.map((c) => ["character", c.id, c.name, `${c.age ?? "?"} y · ${c.description}`]), ...P.plan.locations.map((l) => ["location", l.id, l.name, l.description])];
+    const twoViews = Number(P.render.location_views || 1) >= 2;
+    const items = [...P.plan.characters.map((c) => ["character", c.id, c.name, `${c.age ?? "?"} y · ${c.description}`]), ...P.plan.locations.flatMap((l) => [["location", l.id, l.name, l.description], ...(twoViews ? [["location", `${l.id}~rev`, `${l.name} · other side`, "the same place from the opposite side, for reverse shots (made from the picture before it)"]] : [])]), ...(P.plan.props || []).map((x) => ["prop", x.id, x.name, x.description])];
     for (const [kind, id, name, desc] of items) {
       const key = `${kind}:${id}`, e = P.refs[key];
       const stale = P.impact?.refs?.includes(key);
       refsGrid.append(h("div", { class: "media" },
-        h("div", { class: `pic ${kind === "character" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
+        h("div", { class: `pic ${kind === "character" || kind === "prop" ? "sq" : (isPortrait() ? "portrait" : "")}`, onclick: () => e && lightbox(fileUrl(e.file)) }, e ? h("img", { src: fileUrl(e.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
           h("div", { class: "over" }, h("span", { class: "badge" }, kind), e?.series ? h("span", { class: "badge acc" }, "series") : e?.user ? h("span", { class: "badge info" }, "uploaded") : null, e?.edits?.length ? h("span", { class: "badge acc" }, "edited") : null, editing(key) ? h("span", { class: "badge warn" }, "editing…") : null, stale ? h("span", { class: "badge warn" }, e ? "will be redone" : "to do") : null)),
-        h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc), candStrip(e, (i) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/pick`, { index: i }))),
+        h("div", { class: "info" }, h("b", {}, name), h("div", { class: "muted clamp" }, desc), candStrip(e, (i) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/pick`, { index: i })),
+          kind === "character" ? voiceBox({ pid, P, cid: id, name, onDone: (r) => { P = r; render(); } }) : null),
         h("div", { class: "actions" }, e?.series ? h("a", { href: `#/p/${SI?.id}/cast` }, h("button", { class: "sm" }, "Change on the series page")) : [
           editBtn(key, e, name, kind),
           h("button", { class: "sm", onclick: () => regenDialog(`Regenerate ${name}`, kind, (models) => API.post(`/api/projects/${pid}/refs/${encodeURIComponent(key)}/regenerate`, { models })) }, "↻ Regenerate"),
@@ -772,6 +872,19 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
           P.shots[sh.id]?.pose ? h("span", { class: "row" }, h("img", { src: fileUrl(P.shots[sh.id].pose.file), title: "pose reference", style: { height: "28px", borderRadius: "4px" } }),
             h("button", { class: "sm ghost", title: "stop using the pose picture (the file stays)", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${sh.id}/pose/remove`, {})).then(reload) }, "✕ pose"))
             : uploadBtn(`/api/projects/${pid}/shots/${sh.id}/pose/upload`, "↑ Pose ref"))));
+      for (const [suffix, what, tip] of [["~mid", sh.mid_keyframe ? `frame at ${sh.mid_keyframe.at_s}s` : "middle frame", "a painted frame locked at this moment inside the clip"], ["~end", "last frame", "the face comes into view during this shot, so its last frame is painted too and the clip runs from the first frame to this one"]]) {
+      const eid = `${sh.id}${suffix}`, ek = P.shots[eid]?.keyframe, erv = ek?.review;
+      if (ek || P.impact?.keyframes?.includes(eid)) kfGrid.append(h("div", { class: "media" },   // a face revealed mid-shot: its painted last frame
+        h("div", { class: `pic ${isPortrait() ? "portrait" : ""}`, onclick: () => ek && lightbox(fileUrl(ek.file)) }, ek ? h("img", { src: fileUrl(ek.file), loading: "lazy" }) : h("span", { class: "faint" }, "not made yet"),
+          h("div", { class: "over" }, h("span", { class: "badge" }, sh.id), h("span", { class: "badge acc", title: tip }, what), ek?.pinned ? h("span", { class: "badge ok" }, "approved") : null, ek?.user ? h("span", { class: "badge info" }, "uploaded") : null, editing(`keyframe:${eid}`) ? h("span", { class: "badge warn" }, "editing…") : null,
+            erv ? h("span", { class: `badge ${erv.passed ? "ok" : "warn"}`, title: (erv.problems || []).join("\n") }, `review ${erv.score}/10`) : null, P.impact?.keyframes?.includes(eid) ? h("span", { class: "badge warn" }, ek ? "will be redone" : "to do") : null)),
+        h("div", { class: "info" }, candStrip(ek, (i) => API.post(`/api/projects/${pid}/shots/${eid}/keyframe/pick`, { index: i })), h("div", { class: "clamp" }, suffix === "~mid" ? sh.mid_keyframe?.prompt : (sh.end_keyframe_prompt || `Last frame, after: ${sh.video_prompt}`))),
+        h("div", { class: "actions" },
+          ek ? h("button", { class: "sm", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${eid}/keyframe/approve`, { pinned: !ek.pinned })).then(reload) }, ek.pinned ? "Unapprove" : "✓ Approve") : null,
+          editBtn(`keyframe:${eid}`, ek, `${sh.id} ${what}`, "keyframe", sh.characters.map((c) => ({ id: c, name: P.plan.characters.find((x) => x.id === c)?.name || c }))),
+          h("button", { class: "sm", onclick: () => act(() => API.post(`/api/projects/${pid}/shots/${eid}/keyframe/regenerate`, { new_seed: true }), "Queued") }, "↻ Regenerate"),
+          uploadBtn(`/api/projects/${pid}/shots/${eid}/keyframe/upload`, "↑ Upload"))));
+      }
     }
     const pendingKf = P.impact?.keyframes?.length || 0, pendingRefs = P.impact?.refs?.length || 0;
     wrap.append(
@@ -840,7 +953,8 @@ route(/^#\/p\/([\w.-]+)(?:\/(\w+))?$/, async (main, pid, tab = "overview") => {
       h("div", { class: "card" }, h("h2", {}, "Run"), h("div", { class: "grid g3" },
         field("Run mode", sel([["autonomous", "Autonomous"], ["pause_after_keyframes", "Pause after keyframes"], ["pause_after_plan_and_keyframes", "Pause after plan and keyframes"]], P.run_mode, (v) => act(() => API.patch(`/api/projects/${pid}`, { run_mode: v }), "Run mode saved"))),
         field("Keyframe review", chk("the vision LLM checks every keyframe", ag.review_keyframes, (v) => (ag.review_keyframes = v))),
-        field("Redo tries", num(ag.max_redo, (v) => (ag.max_redo = v), { min: 0, max: 5 })))),
+        field("Redo tries", num(ag.max_redo, (v) => (ag.max_redo = v), { min: 0, max: 5 })),
+        field("Story check", sel([["off", "Only when I ask (Review page)"], ["after_film", "After every film"]], ag.story_check || "off", (v) => (ag.story_check = v)), "the vision LLM watches the finished film without the plan, says what story it saw and where it stumbled; serious faults become suggested review comments"))),
       guidesCard(),
       h("div", { class: "card" }, h("h2", {}, "Render options"), renderOptionsForm(r, () => {}, { comfy, musicUpload: music })),
       h("div", { class: "card" }, h("h2", {}, "Models & LoRAs"), modelsEditor(models, comfy, () => {}, { rating: P.rating, presets: S.defaults?.model_presets })),
@@ -944,7 +1058,7 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
           field("Planner (story, plan, content check, director chat, fix planning)", sel(Object.keys(profiles), roles.planner, (v) => (roles.planner = v))),
           field("Keyframe reviewer (needs vision)", sel([["", "No review"], ...Object.keys(profiles).filter((k) => profiles[k].vision)], roles.reviewer, (v) => (roles.reviewer = v))))));
         for (const [name, p] of Object.entries(profiles)) box.append(profileCard(name, p));
-        box.append(h("div", { class: "row" }, h("button", { onclick: () => { let n = "profile", i = 2; while (profiles[n]) n = `profile${i++}`; profiles[n] = { provider: "openai", base_url: "", model: "", api_key_file: "", vision: false, effort: "", max_tokens: 16000, timeout: 900, refusal_fallback: false, _new: true }; draw(); } }, "＋ Add profile"),
+        box.append(h("div", { class: "row" }, h("button", { onclick: () => { let n = "profile", i = 2; while (profiles[n]) n = `profile${i++}`; profiles[n] = { provider: "openai", base_url: "", model: "", api_key_file: "", vision: false, effort: "", max_tokens: 16000, timeout: 900, refusal_fallback: false, fallback: "", _new: true }; draw(); } }, "＋ Add profile"),
           h("div", { class: "grow" }), h("button", { class: "primary", onclick: async () => {
             const out = {}; for (const [n, p] of Object.entries(profiles)) { const q = { ...p }; delete q._new; out[p._name || n] = { ...q, _old_name: n }; delete out[p._name || n]._name; }
             await save({ llm: { profiles: out, profiles_complete: true, planner: roles.planner, reviewer: roles.reviewer } }); render(); } }, "Save LLM settings")));
@@ -963,14 +1077,14 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
         }
         return h("div", { class: "card" },
           h("div", { class: "row" }, h("input", { value: p._name || name, style: { width: "180px", fontWeight: 600 }, onchange: (e) => (p._name = e.target.value) }),
-            h("span", { class: "badge" }, p.provider === "anthropic" ? "Anthropic API" : "OpenAI-compatible"),
+            h("span", { class: "badge" }, p.provider === "anthropic" ? "Anthropic API" : p.provider === "claude_code" ? "Claude Code login" : "OpenAI-compatible"),
             roles.planner === name ? h("span", { class: "badge acc" }, "planner") : null, roles.reviewer === name ? h("span", { class: "badge acc" }, "reviewer") : null,
             h("div", { class: "grow" }), status,
             h("button", { class: "sm", onclick: async () => { status.textContent = "testing…"; status.style.color = ""; const r = await API.post("/api/settings/test/llm", { name, _old_name: name, profile: p });
               status.textContent = r.ok ? `✓ ${r.reply} (${r.seconds}s)${r.vision_reply ? ` · vision: ${r.vision_reply}` : ""}` : `✕ ${r.error}`; status.style.color = r.ok ? "var(--ok)" : "var(--err)"; } }, "Test"),
             h("button", { class: "sm danger", onclick: () => { delete profiles[name]; draw(); } }, "Delete")),
           h("div", { class: "grid g3", style: { marginTop: "12px" } },
-            field("Provider", sel([["anthropic", "Anthropic (Claude)"], ["openai", "OpenAI-compatible (OpenAI, llm-manager, others)"]], p.provider, (v) => { p.provider = v; draw(); })),
+            field("Provider", sel([["anthropic", "Anthropic (Claude)"], ["claude_code", "Claude Code login (claude CLI, no key)"], ["openai", "OpenAI-compatible (OpenAI, llm-manager, others)"]], p.provider, (v) => { p.provider = v; draw(); })),
             field("Base URL", txt(p.base_url, (v) => (p.base_url = v), { placeholder: p.provider === "anthropic" ? "empty = api.anthropic.com" : "http://127.0.0.1:8600/v1" })),
             field("Model", h("div", { class: "row", style: { flexWrap: "nowrap" } }, modelInp, modelList, h("button", { class: "sm", onclick: loadModels }, "List"))),
             field("API key", h("div", { class: "row", style: { flexWrap: "nowrap" } }, keyInp, p.api_key_masked ? h("button", { class: "sm ghost", onclick: () => { p.api_key_clear = true; keyInp.placeholder = "will be cleared on save"; } }, "Clear") : null), "never shown again after saving"),
@@ -979,6 +1093,8 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
             field("Max output tokens", num(p.max_tokens, (v) => (p.max_tokens = v))),
             field("Timeout (s)", num(p.timeout, (v) => (p.timeout = v)), "local models may wait for the GPU"),
             field("Extra headers", txt(p.headers, (v) => (p.headers = v), { placeholder: "Name: value; Other: value" }), "for gateways that need them"),
+            field("Fallback profile", sel([["", "none"], ...Object.keys(profiles).filter((k) => k !== (p._name || name))], p.fallback || "", (v) => (p.fallback = v)),
+              "if this profile fails (rate limit, timeout, server error), the fallback tries once and the event log says so"),
             field("Capabilities", h("div", { class: "col" }, chk("Vision (can review images)", p.vision, (v) => (p.vision = v)),
               p.provider === "anthropic" ? chk("Refusal fallback (server-side)", p.refusal_fallback, (v) => (p.refusal_fallback = v)) : null))));
       }
@@ -1054,6 +1170,7 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
         field("Default run mode", sel([["autonomous", "Autonomous"], ["pause_after_keyframes", "Pause after keyframes"], ["pause_after_plan_and_keyframes", "Pause after plan and keyframes"]], a.run_mode, (v) => (a.run_mode = v))),
         field("Keyframe review", chk("vision LLM reviews keyframes", a.review_keyframes, (v) => (a.review_keyframes = v))),
         field("Redo tries per keyframe", num(a.max_redo, (v) => (a.max_redo = v), { min: 0, max: 5 })),
+        field("Story check", sel([["off", "Only when asked (Review page)"], ["after_film", "After every film"]], a.story_check || "off", (v) => (a.story_check = v)), "new films: the vision LLM watches the finished film without the plan, then compares; serious faults become suggested review comments"),
         field("Hint length", num(a.hint_words, (v) => (a.hint_words = v)), "inputs shorter than this many words are expanded into a story"))),
         h("div", { class: "card" }, h("h2", {}, "Keep the computer responsive"),
           h("p", { class: "muted small" }, "A ComfyUI job starts only when there is at least this much free disk (on the disks with projects, data and ComfyUI) and available RAM. Otherwise the project pauses with a message and Resume carries on. While a job runs, our job is interrupted if either drops below half of these."),
@@ -1084,4 +1201,20 @@ route(/^#\/settings(?:\/(\w+))?$/, async (main, section = "llm") => {
   refreshStatus(); setInterval(refreshStatus, 10000);
   try { await loadDefaults(); } catch (e) { /* token prompt */ }
   render();
+})();
+
+// Phones show each table row as a card: give every cell its column's name so the card still says what each field is.
+(function labelTableCells() {
+  const run = () => document.querySelectorAll("table.shot-table").forEach((t) => {
+    const head = t.querySelector("tr");
+    if (!head || !head.querySelector("th")) return;
+    const names = [...head.children].map((c) => c.textContent.trim());
+    t.querySelectorAll("tr").forEach((tr) => {
+      if (tr === head) return;
+      [...tr.children].forEach((td, i) => { if (td.tagName === "TD" && !td.dataset.label && names[i]) td.dataset.label = names[i]; });
+    });
+  });
+  let queued = false;
+  new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; run(); }); } })
+    .observe(document.getElementById("main"), { childList: true, subtree: true });
 })();

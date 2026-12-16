@@ -1,0 +1,133 @@
+{
+  "_comment": "Qwen Image 2.1 reference-to-image (ref2i) workflow for a clip's start image (fl2va keyframe), following comfyui/qwen21_ref2i.py (the repo's local copy of the reference script): the UC (unconstrained) int8-convrot Qwen Image 2.1 DiT + qwen3vl 8B text encoder + Qwen Image 2.1 VAE + the chatrlabs omni turbo LoRA (8 steps, CFG 1 — about 4.5x faster than 30 steps at CFG 4; the LoRA also carries the ref2i conditioning). render_movie.py fills: node 4 (the film's aspect ratio), node 7 (the composed prompt — an identity-lock preamble mapping <image1..N> to the present characters, then the clip's start_image_prompt verbatim — plus the negative prompt), node 8 (seed, START_REF2I_STEPS, START_REF2I_CFG), node 6 (START_REF2I_LORA / START_REF2I_STRENGTH; dropped and the cache rewired to node 1 when the name is empty) and node 10 (output prefix). References: one LoadImage (id 100+i) per present character's face plate, in characters_present order, wired through the FLAT autogrow keys images.image_1..N — a nested images dict is silently dropped. The KSampler latent comes from EmptyLatentImage (node 20) at the film's aspect ratio, NOT the TextEncode's reference-shaped latent: the keyframe must match the video canvas (the same -W/-H override qwen21_ref2i.py makes). Reference images resize to node 7's resolution (1024), preserving aspect.",
+  "1": {
+    "class_type": "UNETLoader",
+    "inputs": {
+      "unet_name": "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "weight_dtype": "default"
+    }
+  },
+  "2": {
+    "class_type": "CLIPLoader",
+    "inputs": {
+      "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+      "type": "qwen_image"
+    }
+  },
+  "3": {
+    "class_type": "VAELoader",
+    "inputs": {
+      "vae_name": "qwen_image_2.1_vae_bf16.safetensors"
+    }
+  },
+  "4": {
+    "class_type": "ResolutionSelector",
+    "inputs": {
+      "aspect_ratio": "{{ASPECT}}",
+      "megapixels": 1.0,
+      "multiple": 32
+    }
+  },
+  "6": {
+    "class_type": "LoraLoaderModelOnly",
+    "inputs": {
+      "model": [
+        "1",
+        0
+      ],
+      "lora_name": "qwen-image-2.1/chatrlabs-omni-turbo-8step-fp32.safetensors",
+      "strength_model": 1.0
+    }
+  },
+  "5": {
+    "class_type": "QwenImage21Cache",
+    "inputs": {
+      "model": [
+        "6",
+        0
+      ],
+      "device": "auto",
+      "dtype": "default"
+    }
+  },
+  "7": {
+    "class_type": "TextEncodeQwenImage21",
+    "inputs": {
+      "clip": [
+        "2",
+        0
+      ],
+      "prompt": "{{PROMPT}}",
+      "negative_prompt": "{{NEGATIVE}}",
+      "vae": [
+        "3",
+        0
+      ],
+      "resolution": 1024
+    }
+  },
+  "20": {
+    "class_type": "EmptyLatentImage",
+    "inputs": {
+      "width": [
+        "4",
+        0
+      ],
+      "height": [
+        "4",
+        1
+      ],
+      "batch_size": 1
+    }
+  },
+  "8": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": [
+        "5",
+        0
+      ],
+      "seed": "{{SEED}}",
+      "steps": 8,
+      "cfg": 1.0,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "positive": [
+        "7",
+        0
+      ],
+      "negative": [
+        "7",
+        1
+      ],
+      "latent_image": [
+        "20",
+        0
+      ],
+      "denoise": 1.0
+    }
+  },
+  "9": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": [
+        "8",
+        0
+      ],
+      "vae": [
+        "3",
+        0
+      ]
+    }
+  },
+  "10": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": [
+        "9",
+        0
+      ],
+      "filename_prefix": "{{OUTPUT_PREFIX}}"
+    }
+  }
+}

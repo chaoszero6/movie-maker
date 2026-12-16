@@ -53,6 +53,13 @@ whole story:
   the pictures it was made with, so changing the series art later never changes a finished episode.
 - Each episode is saved as `<Series title> – E01 – <Episode title>.mp4`.
 
+## Channels (posting to Instagram and YouTube)
+
+The **Channel** tab posts finished films. It can hold several channels: pick one at the top, or press **Add channel** and give it a name and its
+Instagram and YouTube links (they can be added later). Each channel has its own films, texts, schedule, accounts and numbers. All of them post
+through one browser: before each post it checks that the channel's own account is open and switches to it if not. You sign in to each account once.
+A new channel posts only when you press **Post now**, until you choose posting days.
+
 ## Pipeline
 
 1. **Story**: a hint (under `hint_words` words) is expanded into a story.
@@ -62,21 +69,32 @@ whole story:
    hold, who they touch) that starts from where the previous shot ended, and the cast goes into every keyframe and
    video prompt, so heights, seats and held things carry from shot to shot. Warnings flag a prop that vanishes or two
    people who swap sides. A *pace* setting (slow, normal, fast) shapes dialogue and action per shot; new series
-   default to slow.
+   default to slow. **Length**: set a target, or let the writer decide (the default for new films), optionally
+   under a limit. **Start and end state**: each shot also records every person at its last frame (where, posture,
+   held things, clothes, how much of them is in view, whether the face shows); the video prompt is told where each
+   one must end up, and the next shot must start from there.
 3. **Rating** from the cast: *all-ages* unless every character is 18 or over. All-ages films get a content check on
    every prompt and may only use LoRAs rated all-ages. A minor in sexual content is refused, and the refusal sticks.
-4. **References**: character sheets and location plates (Qwen 2.1).
+4. **References**: character sheets and location plates (Qwen 2.1). For new films a character sheet is
+   a close-up of the face; the body and the clothes are written into every keyframe and clip prompt (*Character pictures
+   show* in the project's render settings switches back to the full body in the usual outfit).
 5. **Keyframes**: with *one keyframe per scene* (the default for new films) Qwen paints only the first frame of each
    scene, from the references (`<imageN>`), plus any shot the plan marks as a new keyframe. With *one per shot* every
    shot gets one. Shots where people touch get extra care against fused bodies (real CFG, more steps, no turbo,
    several candidates, a stronger negative prompt, and a reviewer check that counts heads and limbs). You can upload
-   a pose picture for a shot. An optional vision LLM reviews each keyframe and redoes the failures.
+   a pose picture for a shot. An optional vision LLM reviews each keyframe and redoes the failures. *Images per
+   keyframe* (1–4) sets how many candidates are painted; touching shots can use their own number. When a face only
+   comes into view during a shot (the camera tilts up from the feet), the shot's last frame is painted too, face
+   visible, and appears beside the first as "last frame".
 6. **Clips**: H3 per shot. Each shot of a scene says how it starts: `continue` (the clip begins from the previous
    clip's last 22 frames and their sound, through H3's guide input; the overlap is trimmed from the film; character
    sheets are added only for people new to the shot), `cut` (the previous clip's last frame is re-shot from a new
    camera angle by the Qwen multi-angle LoRA, then animated) or `keyframe`. Redoing one clip redoes the ones that
    continue from it, and the dashboard says so first. With one keyframe per shot the old hybrid applies: i2va, or
-   fl2va into the next shot's keyframe when marked continuous. Pass 2 (latent upscale + turbo refine) is optional.
+   fl2va into the next shot's keyframe when marked continuous. A shot with a painted last frame runs first-to-last
+   (fl2va) and gets the revealed person's sheet, so the face matches. With *video references* on (the default for new
+   films) every clip also gets the pictures of everyone in the shot, the place and the props (objects the plan says
+   matter, each painted once), and a frame the plan sets inside a shot can be painted and locked at that second. Pass 2 (latent upscale + turbo refine) is optional.
 7. **Review fixes**: patches and trims from the review editor (below).
 8. **Sound** (only when the film has sound layers): each clip's voices are separated from its other sounds
    (MelBandRoFormer), narration is spoken by OmniVoice (a designed voice, a copied voice, or a library voice),
@@ -213,3 +231,10 @@ prompts/      default LLM prompts (edited copies live in data/prompts/)
 projects/     one folder per film: project.json, story.txt, plan.json, refs/, keyframes/, clips/, <Title>.mp4
 tests/        pytest (graphs, frame grid, rating, LLM JSON repair, assembly timeline, splicing, review API)
 ```
+
+## Credits
+
+Several review and acting ideas come from [Filmworkbench](https://github.com/Mithoslol/Filmworkbench) (MIT), another
+MiniMax H3 film tool whose docs report what helped across many test films: one voice sample per speaker, sizing talking
+shots from their words, quieter acting with the eyes leading a reaction, two views of every room, a pause list, a story
+check that watches the film before reading the plan, and smoothed ambience at clip joins. The code here is our own.

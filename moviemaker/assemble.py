@@ -45,11 +45,45 @@ def _enc(codec: str, crf: int) -> list[str]:
     return ["-c:v", "libx264", "-crf", str(crf), "-preset", "medium"]
 
 
-def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool, trim_first: int = 0) -> Path:
+def keep_ranges(frames: int, trim_last: bool, trim_first: int, cuts: list) -> list[tuple[int, int]]:
+    """The frames of a clip that stay in the film: [(first, last)] after the trims at both ends and the cuts
+    (clip frame numbers, inclusive)."""
+    end = frames - 1 - (1 if trim_last and frames > 1 else 0)
+    keep, s = [], max(0, trim_first if frames > trim_first else 0)
+    for a, b in sorted((int(a), int(b)) for a, b in cuts):
+        a, b = max(a, s), min(b, end)
+        if b < a:
+            continue
+        if a > s:
+            keep.append((s, a - 1))
+        s = b + 1
+    if s <= end:
+        keep.append((s, end))
+    return keep
+
+
+def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool, trim_first: int = 0,
+              cuts: list | None = None) -> Path:
     info = probe(src)
     w, h = size
     vf = (f"scale={w}:{h}:flags=lanczos:force_original_aspect_ratio=decrease,"
           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},format=yuv420p")
+    if cuts:                          # stretches cut out in the review: keep the rest, picture and sound together
+        keep = keep_ranges(info["frames"], trim_last, trim_first, cuts)
+        if not keep:
+            raise ValueError(f"nothing is left of {src.name} after the cuts")
+        ain = "0:a" if info["audio"] else "1:a"
+        parts = [f"[0:v]trim=start_frame={a}:end_frame={b + 1},setpts=PTS-STARTPTS[v{i}];"
+                 f"[{ain}]atrim=start={a / FPS:.4f}:end={(b + 1) / FPS:.4f},asetpts=PTS-STARTPTS[a{i}]"
+                 for i, (a, b) in enumerate(keep)]
+        fc = (";".join(parts) + ";" + "".join(f"[v{i}][a{i}]" for i in range(len(keep))) +
+              f"concat=n={len(keep)}:v=1:a=1[vc][ac];[vc]{vf}[v];[ac]aresample=48000,aformat=channel_layouts=stereo[a]")
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src)]
+        if not info["audio"]:
+            cmd += ["-f", "lavfi", "-t", f"{info['duration'] + 1:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+        _run(cmd + ["-filter_complex", fc, "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-crf", "12",
+                    "-preset", "veryfast", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", str(dst)])
+        return dst
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(src)]
     if not info["audio"]:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -65,6 +99,61 @@ def normalise(src: Path, dst: Path, size: tuple[int, int], trim_last: bool, trim
         cmd += ["-map", "0:v", "-map", "1:a", "-shortest"]
     _run(cmd + [str(dst)])
     return dst
+
+
+JOIN_S = 1.5          # how much quiet sound a join needs on each side before its seam is smoothed
+QUIET_DB = -32.0      # louder than this near the join (speech, a hit, music, footsteps): leave the join alone
+
+
+def _quiet(path: Path, start: float, length: float) -> bool:
+    """Only ambience in that stretch: at least 95 % of it under QUIET_DB."""
+    from . import sound
+    if length <= 0.2:
+        return False
+    sil = sound.silences(path, QUIET_DB, 0.1, start, length)
+    return sum(b - a for a, b in sil) >= 0.95 * length
+
+
+def smooth_joins(clips: list[tuple], norm: list[tuple[Path, str]], work: Path, log: Callable[[str], None]) -> list[str]:
+    """At a chained join (the next clip starts by repeating this one's last frames), when both sides hold only
+    ambience, fade the end of this clip's sound into the next clip's own sound of those same frames, which runs on
+    into the next shot without a seam (idea from Filmworkbench, MIT). The picture and every frame count stay as they
+    are. Joins with speech, music or a loud sound near them are left alone. Returns the joins smoothed."""
+    done, skipped = [], []
+    for i in range(len(clips) - 1):
+        src_b, _, scene_b, shot_b = clips[i + 1][:4]
+        tf = int(clips[i + 1][4]) if len(clips[i + 1]) > 4 else 0
+        if tf < 2 or clips[i][2] != scene_b:
+            continue
+        if any(len(c) > 5 and c[5] for c in (clips[i], clips[i + 1])) or (len(clips[i + 1]) > 6 and not clips[i + 1][6]):
+            continue                  # stretches cut from either clip, or the shot between them left out of the film
+        a_path = norm[i][0]
+        ia, ib = probe(a_path), probe(src_b)
+        if not ia["audio"] or not ib["audio"]:
+            continue
+        da, fade = ia["duration"], min(0.5, tf / FPS)
+        name = f"{clips[i][3]}→{shot_b}"
+        if not (_quiet(a_path, max(0.0, da - JOIN_S), min(JOIN_S, da))
+                and _quiet(src_b, tf / FPS, min(JOIN_S, ib["duration"] - tf / FPS))):
+            skipped.append(name)
+            continue
+        out = work / f"{a_path.stem}-smooth.mp4"
+        start_b = tf / FPS - fade
+        fc = (f"[0:a]atrim=0:{da - fade:.4f},asetpts=PTS-STARTPTS[h];"
+              f"[0:a]atrim={da - fade:.4f}:{da:.4f},asetpts=PTS-STARTPTS,afade=t=out:d={fade:.4f}[t];"
+              f"[1:a]aresample=48000,aformat=channel_layouts=stereo,atrim={start_b:.4f}:{tf / FPS:.4f},"
+              f"asetpts=PTS-STARTPTS,afade=t=in:d={fade:.4f}[b];"
+              f"[t][b]amix=inputs=2:normalize=0:duration=first[x];[h][x]concat=n=2:v=0:a=1[a]")
+        _run(["ffmpeg", "-v", "error", "-y", "-i", str(a_path), "-i", str(src_b), "-filter_complex", fc,
+              "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+              "-ac", "2", str(out)])
+        norm[i] = (out, norm[i][1])
+        done.append(name)
+    if done or skipped:
+        log(f"smoothed the sound at {len(done)} quiet join{'s' if len(done) != 1 else ''}"
+            + (f" ({', '.join(done)})" if done else "")
+            + (f"; left {len(skipped)} alone (speech or a loud sound near the join)" if skipped else ""))
+    return done
 
 
 def title_card(title: str, size: tuple[int, int], seconds: float, dst: Path) -> Path:
@@ -142,12 +231,17 @@ def assemble(*, clips: list[tuple[Path, bool, str, str]], render: dict, size: tu
     for i, clip in enumerate(clips):
         src, trim, scene, shot = clip[:4]
         trim_first = int(clip[4]) if len(clip) > 4 else 0
-        n = normalise(src, work / f"n{i:03d}.mp4", size, trim, trim_first)
+        cuts = [[int(a), int(b)] for a, b in (clip[5] if len(clip) > 5 else [])]
+        n = normalise(src, work / f"n{i:03d}.mp4", size, trim, trim_first, cuts)
         norm.append((n, scene))
         frames = probe(n)["frames"]
-        timeline.append({"shot": shot, "scene": scene, "frames": frames, "duration": frames / FPS,
-                         "clip_frames": probe(src)["frames"], "trimmed_last": bool(trim),
-                         "trimmed_first": trim_first})
+        seg = {"shot": shot, "scene": scene, "frames": frames, "duration": frames / FPS,
+               "clip_frames": probe(src)["frames"], "trimmed_last": bool(trim), "trimmed_first": trim_first}
+        if cuts:
+            seg["cuts"] = sorted(cuts)
+        timeline.append(seg)
+    if render.get("smooth_joins"):
+        smooth_joins(clips, norm, work, log)
     crossfade = render.get("transition") == "crossfade"
     fade = float(render.get("crossfade_s", 0.5)) if crossfade else 0.0
     t = float(render.get("title_card_s", 2.5)) if render.get("title_card") else 0.0
@@ -246,6 +340,31 @@ def tail_hash(clip: Path, n: int) -> str:
     cmd += ["-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "md5", "-"]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     return r.stdout.strip().split("=")[-1][:16] or "none"
+
+
+def clip_frame(seg: dict, f: int) -> int:
+    """A frame of a shot as shown in the film → the same frame in its clip (skipping the trimmed start and the
+    stretches cut out in the review)."""
+    c = f + int(seg.get("trimmed_first", 0))
+    for a, b in sorted(seg.get("cuts") or []):
+        if a <= c:
+            c += b - a + 1
+    return c
+
+
+def map_range(timeline: list[dict], start: float, end: float) -> list[dict]:
+    """The shots and clip frames a stretch of the film covers (for review comments)."""
+    import math
+    out = []
+    for seg in timeline:
+        s, e = max(start, seg["start"]), min(end, seg["end"])
+        if e > s or (start == end and seg["start"] <= start < seg["end"]):
+            a = int(math.floor((s - seg["start"]) * 24 + 0.01))
+            b = max(a, min(seg["frames"] - 1, int(math.ceil((max(e, s + 1 / 24) - seg["start"]) * 24 - 0.01)) - 1))
+            a, b = clip_frame(seg, a), min(seg["clip_frames"] - 1, clip_frame(seg, b))
+            out.append({"shot": seg["shot"], "scene": seg["scene"], "start_frame": a, "end_frame": b,
+                        "clip_frames": seg["clip_frames"]})
+    return out
 
 
 def frame_at(video: Path, seconds: float, out: Path, width: int = 768) -> Path:

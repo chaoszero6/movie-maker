@@ -87,3 +87,15 @@ def test_missing_model_reported(models, object_info):
     g, _ = wf.qwen(models=m, prompt="x", negative="", refs=[], width=512, height=512, steps=1, cfg=1,
                    sampler="euler", scheduler="simple", seed=1, ref_resolution=512, prefix="t")
     assert any("nope.safetensors" in x for x in wf.missing_models(g, object_info))
+
+
+def test_sfx_is_never_shorter_than_mmaudio_can_make():
+    """MMAudio dies on less than 16 frames at 25 fps (0.64 s); 0.5 s is a duration the sound editor accepts."""
+    m = {"sfx_model": "m.safetensors", "sfx_vae": "v.safetensors", "sfx_synchformer": "s.safetensors",
+         "sfx_clip": "c.safetensors"}
+    def made(seconds):
+        g, _ = wf.sfx(prompt="pop", negative="", duration=seconds, models=m, seed=1, prefix="x")
+        return next(n["inputs"]["duration"] for n in g.values() if n["class_type"] == "MMAudioSampler")
+    assert made(0.5) == wf.SFX_MIN_S and made(0.6) == wf.SFX_MIN_S
+    assert made(2.5) == 2.5
+    assert wf.SFX_MIN_S * 25 >= 16

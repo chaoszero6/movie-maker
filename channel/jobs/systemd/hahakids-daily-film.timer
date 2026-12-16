@@ -1,0 +1,10 @@
+[Unit]
+Description=Haha Kids Tamil daily film at 04:00 (PC powered on by Home Assistant at 03:55)
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

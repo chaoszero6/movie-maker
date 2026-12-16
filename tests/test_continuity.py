@@ -48,7 +48,7 @@ def test_specs_legacy_render_equals_rev1(tmp_path):
     s = config.load()
     base = {"models": s["models"], "refs": {}, "shots": {}, "title": "T", "previews": {}, "seed_offsets": {}, "rating": "adult"}
     legacy = config.default_render()
-    for k in ("prompt_rev", "keyframe_mode"):
+    for k in ("prompt_rev", "keyframe_mode", "character_sheet"):
         legacy.pop(k, None)
     a = agent.specs(base | {"render": legacy}, p, s, tmp_path)
     b = agent.specs(base | {"render": legacy | {"prompt_rev": 1}}, p, s, tmp_path)
@@ -73,7 +73,8 @@ def test_contact_shot_gets_boost_and_pose_changes_sig(tmp_path):
     p = plan()
     p.scenes[0].shots[0].blocking[0].contact = "her head on his right shoulder"
     s = config.load()
-    r = config.default_render() | {"qwen_turbo": True, "qwen_cfg": 1.0, "qwen_steps": 8, "keyframe_candidates": 1}
+    r = config.default_render() | {"qwen_turbo": True, "qwen_cfg": 1.0, "qwen_steps": 8, "keyframe_candidates": 1,
+                                    "contact_candidates": 3, "character_sheet": "outfit"}
     base = {"models": s["models"], "refs": {}, "shots": {}, "title": "T", "previews": {}, "seed_offsets": {}, "rating": "adult"}
     sp = agent.specs(base | {"render": r}, p, s, tmp_path)
     a, b = sp["keyframes"]["a"], sp["keyframes"]["b"]
@@ -86,3 +87,24 @@ def test_contact_shot_gets_boost_and_pose_changes_sig(tmp_path):
     d2 = base | {"render": r, "shots": {"a": {"pose": {"file": "pose.png"}}}}
     c = agent.specs(d2, p, s, tmp_path)["keyframes"]["a"]
     assert "exactly as posed in <image4>" in c["prompt"] and c["sig"] != a["sig"] and c["pose"] == "pose.png"
+
+
+def test_contact_image_count_follows_setting(tmp_path):
+    """0 = same as other shots (the new default); a number sets it; a project without the key keeps the old 3."""
+    p = plan()
+    p.scenes[0].shots[0].blocking[0].contact = "her head on his right shoulder"
+    s = config.load()
+    base = {"models": s["models"], "refs": {}, "shots": {}, "title": "T", "previews": {}, "seed_offsets": {}, "rating": "adult"}
+    r = config.default_render() | {"keyframe_candidates": 2}
+    assert config.default_render()["contact_candidates"] == 0
+
+    def n(render):
+        k = agent.specs(base | {"render": render}, p, s, tmp_path)["keyframes"]
+        return k["a"]["candidates"], k["b"]["candidates"]
+    assert n(r | {"contact_candidates": 0}) == (2, 2)
+    assert n(r | {"contact_candidates": 1}) == (1, 2)
+    assert n(r | {"contact_candidates": 4}) == (4, 2)
+    old = dict(r)
+    old.pop("contact_candidates")
+    assert n(old) == (3, 2)
+    assert n(old | {"keyframe_candidates": 4}) == (4, 4)

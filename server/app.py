@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-from moviemaker import agent, config, poses, rating, resources, sound, workflows
+from moviemaker import agent, config, poses, rating, resources, share, sound, workflows
 from moviemaker import series as SR
 from moviemaker import guides as G
 from moviemaker.comfy import Comfy
@@ -30,6 +30,7 @@ from moviemaker.llm import LLMError, client
 from moviemaker.planner import clean_required
 from moviemaker.project import Project, film_filename, list_projects, new_project, unique_path
 from moviemaker.reviewer import Op
+from server import channel_api, share_site
 from moviemaker.schema import QMA_DISTANCES, QMA_ELEVATIONS, QMA_VIEWS, Plan, SeriesBible, bible_problems, continuity_problems, plan_problems
 
 STATIC = Path(__file__).parent / "static"
@@ -87,6 +88,8 @@ async def _lifespan(_app):
 
 
 app = FastAPI(title="Movie Maker", lifespan=_lifespan)
+app.include_router(channel_api.router)
+app.include_router(channel_api.list_router)
 
 
 # ============================================================================================== auth
@@ -125,6 +128,22 @@ def _view(p: Project) -> dict:
     d["story"] = p.story()
     d["plan"] = plan.model_dump(mode="json") if plan else None
     d["continuity_warnings"] = continuity_problems(plan) if plan else []
+    if plan:                      # talking shots that stand still long after their lines
+        from moviemaker.dialogue import speech_problems
+        d["continuity_warnings"] += speech_problems(plan, d.get("render") or {})[1]
+    if plan and (d.get("render") or {}).get("clip_refs") == "shot":
+        from moviemaker.keyframes import keyframe_refs
+        for sc, sh in plan.shots():
+            refs = keyframe_refs(plan, sc, sh)
+            if len(refs) > 9:
+                d["continuity_warnings"].append(
+                    f"{sh.id}: {len(refs)} pictures (people, place, props) but the video model takes 9; left out of "
+                    f"the clip: {', '.join(lbl for _, lbl in refs[9:])}")
+    cap = float((d.get("render") or {}).get("max_film_length_s") or 0)
+    if plan and cap > 0 and (d.get("render") or {}).get("length_mode") == "auto":
+        total = sum(s.duration_s for _, s in plan.shots())
+        if total > cap * 1.2:
+            d["continuity_warnings"].append(f"the shots add up to {total:.0f} s, over the {cap:g} s limit")
     d["impact"] = imp
     d["sizes"] = {"pass1": workflows.pass1_size(d["render"]), "final": workflows.final_size(d["render"]),
                   "keyframe": workflows.keyframe_size(d["render"]), "output": workflows.output_size(d["render"])}
@@ -405,6 +424,17 @@ def project_events(pid: str, limit: int = 300):
     return _project(pid).events(limit)
 
 
+
+def _clean_hashtags(v) -> list[str]:
+    """Hashtags for posting (a series' episodes use them in the caption, description and tags): '#Word' each, at most 30, no duplicates."""
+    words = v.split() if isinstance(v, str) else v if isinstance(v, list) else []
+    out: list[str] = []
+    for w in words:
+        w = "#" + re.sub(r"[^\w]", "", str(w).lstrip("#"), flags=re.UNICODE)[:60]
+        if len(w) > 1 and w.lower() not in {x.lower() for x in out}:
+            out.append(w)
+    return out[:30]
+
 @app.patch("/api/projects/{pid}")
 def patch_project(pid: str, body: dict = Body(...)):
     p = _project(pid)
@@ -429,6 +459,8 @@ def patch_project(pid: str, body: dict = Body(...)):
                     d[k] = body[k]
         if "must_include" in body:
             d["must_include"] = clean_required(body["must_include"])
+        if "hashtags" in body:
+            d["hashtags"] = _clean_hashtags(body["hashtags"])
         if "title" in body:
             d["title"] = body["title"].strip()
     d = p.update(fn)
@@ -534,6 +566,58 @@ def chat_history(pid: str):
     return {"items": _project(pid).chat_load()}
 
 
+# ============================================================================================ the shared review page
+@app.get("/api/share")
+def share_list():
+    """What is on the review page, and its public link."""
+    return share.overview()
+
+
+@app.put("/api/share")
+def share_link(body: dict = Body(...)):
+    try:
+        share.set_url(str(body.get("url") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return share.overview()
+
+
+@app.delete("/api/share/{iid}")
+def share_remove(iid: str):
+    share.remove(iid)
+    return share.overview()
+
+
+@app.post("/api/projects/{pid}/share")
+def share_project(pid: str, body: dict = Body(default={})):
+    """Put the finished film on the review page (public at once). For a series: its finished episodes, or {"episodes": [ids]}."""
+    p = _project(pid)
+    d = p.load()
+    if d.get("kind") == "series":
+        ids = [e["id"] for e in SR.episodes(pid)]
+        if body.get("episodes") is not None:
+            ids = [i for i in ids if i in body["episodes"]]
+        films = [q for q in map(Project, ids) if (q.load().get("film") or {}).get("file")]
+    else:
+        films = [p]
+    done = []
+    for q in films:
+        film = _film_entry(q)
+        e = q.load()
+        sp = SR.series_of(e)
+        title = e.get("title") or q.id
+        if sp is not None:
+            title = f'{e["series"]["number"]}. {title}'
+        group = (sp.load().get("title") or sp.id) if sp is not None else "Films"
+        try:
+            done.append(share.add(q.dir / film["file"], title, group, project=q.id)["id"])
+        except (RuntimeError, ValueError, OSError) as x:
+            raise HTTPException(500, f"{title}: {x}")
+    if not done:
+        raise HTTPException(409, "no finished film to share yet")
+    return {**share.overview(), "added": done}
+
+
 @app.post("/api/projects/{pid}/{action}")
 def control(pid: str, action: str, body: dict = Body(default={})):
     p = _project(pid)
@@ -566,6 +650,7 @@ def control(pid: str, action: str, body: dict = Body(default={})):
         if old.is_file():
             old.rename(p.dir / f"plan.{int(time.time())}.json.old")
         p.update(lambda d: d["approvals"].update(plan=False, keyframes=False))
+        p.update(lambda d: d.update(refused=None))   # a new plan is judged on the new material
         p.log("re-planning from the story (the old plan is kept as plan.<time>.json.old)")
         return _submit(p, until="plan" if p.load()["run_mode"] != "autonomous" else None)
     if action == "restart":
@@ -661,6 +746,7 @@ def _restart(p: Project, body: dict) -> dict:
 def put_story(pid: str, body: dict = Body(...)):
     p = _project(pid)
     p.write_story(body.get("story", ""))
+    p.update(lambda d: d.update(refused=None))   # new material: the refusal is re-evaluated on the next run
     p.log("story edited")
     _emit_state(p)
     return {"ok": True}
@@ -683,6 +769,8 @@ def _save_plan(p: Project, plan: Plan, note: str) -> dict:
         p.update(lambda x: x["state"].update(status="refused", message=reason))
         _emit_state(p)
         raise HTTPException(403, reason)
+    if d.get("refused"):
+        p.update(lambda x: x.update(refused=None))   # the new plan passes: the old refusal is gone
     if rating.rate(plan, p.story(), agent.Runner._notes(d))[0] != "adult" and G.any_adult(d, plan):
         raise HTTPException(400, "an adult guide is attached, but not every character is an adult with a stated "
                                  "age; take the guide off or fix the cast")
@@ -753,6 +841,7 @@ def ref_regen(pid: str, key: str, body: dict = Body(default={})):
     p = _project(pid)
     _series_ref_guard(p, key)
     kind = key.split(":", 1)[0]
+    kind = "location" if kind == "prop" else kind         # props are painted with the location models
 
     def fn(d):
         _bump(d, key)
@@ -769,8 +858,11 @@ def kf_regen(pid: str, sid: str, body: dict = Body(default={})):
     p = _project(pid)
     if body.get("prompt"):
         plan = p.plan()
-        _, sh = plan.shot(sid)
-        sh.keyframe_prompt = body["prompt"]
+        _, sh = plan.shot(sid.removesuffix(agent.END))
+        if sid.endswith(agent.END):           # the painted last frame of a shot
+            sh.end_keyframe_prompt = body["prompt"]
+        else:
+            sh.keyframe_prompt = body["prompt"]
         _save_plan(p, plan, f"keyframe prompt of {sid} edited")
     target = f"keyframe:{sid}"
 
@@ -829,7 +921,10 @@ async def kf_upload(pid: str, sid: str, file: UploadFile = File(...)):
     p = _project(pid)
     out = await _save_upload(p, file, "keyframes", sid)
     plan = p.plan()
-    hard = agent.specs(p.load(), plan, config.load(), p.dir)["keyframes"][sid]["hard"]
+    spec = agent.specs(p.load(), plan, config.load(), p.dir)["keyframes"].get(sid)
+    if spec is None:
+        raise HTTPException(404, f"shot {sid} has no keyframe of its own")
+    hard = spec["hard"]
     p.update(lambda d: d["shots"].setdefault(sid, {}).update(keyframe={
         "file": p.rel(out), "candidates": [p.rel(out)], "sig": "user:" + out.name, "hard": hard, "pinned": True,
         "user": True, "review": None, "t": time.time()}))
@@ -843,31 +938,46 @@ async def image_edit(pid: str, target: str = Form(...), kind: str = Form("inpain
                      strength: float = Form(0.85), grow: int = Form(16), feather: int = Form(12),
                      zoom: float = Form(1.3), view: str = Form(""), elevation: str = Form(""),
                      distance: str = Form(""), whole: bool = Form(False), character: str = Form(""),
-                     erase: bool = Form(False),
+                     erase: bool = Form(False), engine: str = Form(""), box: str = Form(""),
                      mask: UploadFile | None = File(None)):
-    """Change part of a keyframe or reference picture: paint an area + say what it becomes (inpaint), make it
-    wider or closer (zoom_out / zoom_in), or look at it from another camera angle (camera). The result is a new
-    candidate of the same picture; the old one stays and can be picked again."""
+    """Change a keyframe or reference picture: paint an area + say what it becomes (inpaint), only say what changes
+    (instruct: Ideogram finds it and keeps every other pixel), make it wider or closer (zoom_out / zoom_in, with an
+    optional `box` "x,y,w,h" in fractions to zoom on), redraw it sharper (refine), or look at it from another camera
+    angle (camera). `engine` ideogram | qwen ("" = Settings). The result is a new candidate of the same picture;
+    the old one stays and can be picked again."""
     p = _project(pid)
     kind_key, _, ident = target.partition(":")
     d = p.load()
     if kind_key == "keyframe":
         entry = d["shots"].get(ident, {}).get("keyframe")
-    elif kind_key in ("character", "location"):
+    elif kind_key in ("character", "location", "prop"):
         _series_ref_guard(p, target)
         entry = d["refs"].get(target)
     else:
-        raise HTTPException(400, "target is keyframe:<shot>, character:<id> or location:<id>")
+        raise HTTPException(400, "target is keyframe:<shot>, character:<id>, location:<id> or prop:<id>")
     if not entry or not (p.dir / entry["file"]).is_file():
         raise HTTPException(404, f"{target} has no picture yet")
-    if kind not in ("inpaint", "zoom_out", "zoom_in", "camera"):
-        raise HTTPException(400, "kind is inpaint, zoom_out, zoom_in or camera")
+    if kind not in ("inpaint", "instruct", "zoom_out", "zoom_in", "refine", "camera"):
+        raise HTTPException(400, "kind is inpaint, instruct, zoom_out, zoom_in, refine or camera")
+    if engine not in ("", "ideogram", "qwen"):
+        raise HTTPException(400, "engine is ideogram or qwen")
+    box_v = None
+    if box.strip():
+        try:
+            box_v = [float(x) for x in box.split(",")]
+        except ValueError:
+            box_v = []
+        if (len(box_v) != 4 or not all(0 <= x <= 1 for x in box_v) or box_v[2] < 0.05 or box_v[3] < 0.05
+                or box_v[0] + box_v[2] > 1.001 or box_v[1] + box_v[3] > 1.001):
+            raise HTTPException(400, "box is x,y,w,h as fractions of the picture")
     if len(prompt) > 1000:
         raise HTTPException(400, "the instruction is too long (1000 characters at most)")
     if not 0.2 <= strength <= 1.0 or not 1.1 <= zoom <= 2.0 or not 0 <= grow <= 128 or not 0 <= feather <= 128:
         raise HTTPException(400, "strength must be 0.2-1.0, zoom 1.1-2.0, grow and feather 0-128")
     if kind == "inpaint" and not prompt.strip():
         raise HTTPException(400, "say what the painted area should become")
+    if kind == "instruct" and not prompt.strip():
+        raise HTTPException(400, "say what to change")
     if kind == "camera":
         if kind_key != "keyframe":
             raise HTTPException(400, "camera changes are for keyframes")
@@ -876,16 +986,20 @@ async def image_edit(pid: str, target: str = Form(...), kind: str = Form("inpain
     who = ""
     if character:
         plan = p.plan()
-        if kind_key != "keyframe" or plan is None or character not in plan.shot(ident)[1].characters:
+        if kind_key != "keyframe" or plan is None or \
+                character not in plan.shot(ident.removesuffix(agent.END))[1].characters:
             raise HTTPException(400, "that character is not in this shot")
         who = character
     eid = uuid.uuid4().hex[:8]
     mask_rel = ""
-    if kind == "inpaint":
+    if kind in ("inpaint", "instruct"):
         from PIL import Image as PILImage
         out = p.dir / "edits" / f"{eid}-mask.png"
         out.parent.mkdir(parents=True, exist_ok=True)
-        if mask is not None and not whole:
+        if kind == "instruct":       # no mask; a whole one for the Qwen engine, which has no mask-free edit
+            with PILImage.open(p.dir / entry["file"]) as im:
+                PILImage.new("L", im.size, 255).save(out)
+        elif mask is not None and not whole:
             out.write_bytes(await mask.read())
             try:
                 with PILImage.open(out) as im:
@@ -903,12 +1017,178 @@ async def image_edit(pid: str, target: str = Form(...), kind: str = Form("inpain
             "prompt": prompt.strip(), "strength": strength, "grow": grow, "feather": feather, "zoom": zoom,
             "camera": {"view": view, "elevation": elevation, "distance": distance} if kind == "camera" else None,
             "character": who, "erase": bool(erase and kind == "inpaint" and not whole), "whole": bool(whole),
-            "t": time.time()}
+            "engine": engine, "box": box_v if kind == "zoom_in" else None, "t": time.time()}
     p.update(lambda x: x.setdefault("edits_pending", []).append(item))
     p.log(f"image edit queued for {target}: {kind}")
     _emit_state(p)
     out = _submit(p, until="keyframes")
     return {**out, "edit": eid}
+
+
+def _people_line(p: Project, target: str) -> str:
+    """"There is exactly one person in the picture: Ravi." for a keyframe, from its shot's cast, so a repaint around
+    the picture does not invent a second copy of anyone."""
+    kind_key, _, ident = target.partition(":")
+    plan = p.plan()
+    if kind_key != "keyframe" or plan is None:
+        return ""
+    try:
+        shot = plan.shot(ident.removesuffix(agent.END))[1]
+    except KeyError:
+        return ""
+    names = [c.name for c in (plan.character(i) for i in shot.characters) if c]
+    if not names:
+        return "There are no people in the picture; add none."
+    if len(names) == 1:
+        return f"There is exactly one person in the picture, {names[0]}: no other people, no second copy of {names[0]}."
+    return (f"There are exactly {len(names)} people in the picture: {', '.join(names[:-1])} and {names[-1]}. "
+            "No other people and no second copy of anyone.")
+
+
+def _picture_entry(p: Project, d: dict, target: str) -> dict | None:
+    kind_key, _, ident = target.partition(":")
+    if kind_key == "keyframe":
+        return d["shots"].get(ident, {}).get("keyframe")
+    if kind_key in ("character", "location", "prop"):
+        return d["refs"].get(target)
+    raise HTTPException(400, "target is keyframe:<shot>, character:<id>, location:<id> or prop:<id>")
+
+
+@app.post("/api/projects/{pid}/panorama/make")
+def panorama_make(pid: str, body: dict = Body(...)):
+    """Paint a 360° panorama around a keyframe or location plate (a GPU job, two inpaint passes). `fov` is how
+    many degrees the picture's longer side spans (65 suits most keyframes; wider lenses 80-90), `prompt` optionally
+    describes what is around (e.g. "behind the camera is the kitchen door and a fridge"). Then look around it in
+    the editor and capture views with .../panorama/capture."""
+    from moviemaker import panorama as pano
+    p = _project(pid)
+    target = str(body.get("target", ""))
+    if not target.startswith(("keyframe:", "location:")):
+        raise HTTPException(400, "panoramas are for keyframes and location plates")
+    if target.startswith("location:"):
+        _series_ref_guard(p, target)
+    d = p.load()
+    entry = _picture_entry(p, d, target)
+    if not entry or not (p.dir / entry["file"]).is_file():
+        raise HTTPException(404, f"{target} has no picture yet")
+    long_fov = float(body.get("fov", 65))
+    if not 30 <= long_fov <= 120:
+        raise HTTPException(400, "fov must be 30-120 degrees")
+    prompt = str(body.get("prompt", "")).strip()
+    if len(prompt) > 1000:
+        raise HTTPException(400, "the description is too long (1000 characters at most)")
+    engine = str(body.get("engine", ""))
+    if engine not in ("", "ideogram"):
+        raise HTTPException(400, "panoramas are painted by Ideogram 4.6 only (Qwen Image leaves them grey)")
+    engine = "ideogram"
+    width = int(body.get("width") or 0)
+    if width and not 1024 <= width <= 4096:
+        raise HTTPException(400, "width must be 1024-4096")
+    from PIL import Image as PILImage
+    with PILImage.open(p.dir / entry["file"]) as im:
+        fov = pano.hfov(im.width, im.height, long_fov)
+    item = {"id": uuid.uuid4().hex[:8], "target": target, "source": entry["file"], "fov": fov, "prompt": prompt,
+            "engine": engine, "width": width or None, "t": time.time()}
+
+    def fn(x):
+        x["panoramas_pending"] = [q for q in x.get("panoramas_pending", []) if q["target"] != target] + [item]
+    p.update(fn)
+    p.log(f"panorama queued for {target}")
+    _emit_state(p)
+    return {**_submit(p, until="keyframes"), "panorama": item["id"]}
+
+
+@app.post("/api/projects/{pid}/panorama/capture")
+def panorama_capture(pid: str, body: dict = Body(...)):
+    """Take the picture seen from the panorama's centre at `yaw` (degrees, right +), `pitch` (up +) and `fov`
+    (horizontal degrees; smaller = closer). It becomes a new pinned candidate of the target at once (no GPU).
+    `refine: true` (default) also queues an edit that redraws it sharper (the panorama has fewer pixels than the
+    keyframe outside the keyframe's own view); `strength` 0.2-1 (default 0.45), `prompt` optional."""
+    from moviemaker import panorama as pano
+    p = _project(pid)
+    target = str(body.get("target", ""))
+    d = p.load()
+    rec = (d.get("panoramas") or {}).get(target)
+    if not rec or not rec.get("file") or not (p.dir / rec["file"]).is_file():
+        raise HTTPException(404, f"{target} has no panorama yet")
+    entry = _picture_entry(p, d, target)
+    if not entry:
+        raise HTTPException(404, f"{target} has no picture")
+    try:
+        yaw, pitch, fov = float(body.get("yaw", 0)), float(body.get("pitch", 0)), float(body.get("fov", rec["fov"]))
+        strength = float(body.get("strength", 0.45))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "yaw, pitch, fov and strength are numbers")
+    if not -90 <= pitch <= 90 or not 10 <= fov <= 140 or not 0.2 <= strength <= 1:
+        raise HTTPException(400, "pitch -90..90, fov 10-140, strength 0.2-1")
+    prompt = str(body.get("prompt", "")).strip()[:1000]
+    engine = str(body.get("engine", ""))
+    if engine not in ("", "ideogram", "qwen"):
+        raise HTTPException(400, "engine is ideogram or qwen")
+    from PIL import Image as PILImage
+    src_kf = p.dir / rec["source"]
+    with PILImage.open(p.dir / entry["file"]) as im:
+        size = im.size
+    yaw_n = yaw % 360 if yaw % 360 <= 180 else yaw % 360 - 360
+    img = pano.view(p.dir / rec["file"], yaw_n, pitch, fov, size,
+                    keyframe=src_kf if src_kf.is_file() else None, keyframe_fov=rec["fov"])
+    cid = uuid.uuid4().hex[:8]
+    # While the view still shows part of the keyframe, the panorama's painting around it is not trusted with people
+    # (it ends a body at a counter, or paints a second copy of someone). Repaint everything that is not the keyframe
+    # in the view's own perspective, which continues bodies well, naming who is in the shot (benchmark 2026-12-11).
+    fill = None
+    if body.get("fill", True) and src_kf.is_file():
+        with PILImage.open(src_kf) as im:
+            ksize = im.size
+        alpha = pano.keyframe_alpha(yaw_n, pitch, fov, size, ksize, rec["fov"])
+        cover = float((alpha > 0).mean())        # the exact keyframe view (cover 1) needs no repaint
+        # only while the keyframe is at least half the view: with less, Ideogram has to invent most of a person and
+        # loses their size (a giant second copy, a tiled copy: 7 of 9 tries looking down or wider, 2026-12-11);
+        # there the panorama is used, and the editor suggests Orbit for a whole-body or looking-down view
+        if 0.5 <= cover < 0.97:
+            fill = (alpha, cover)
+    kind_key = target.partition(":")[0]
+    out = p.dir / ("keyframes" if kind_key == "keyframe" else "refs") / f"{target.replace(':', '_')}-view-{cid}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    img.save(out)
+    rel = p.rel(out)
+    camera = {"yaw": round(yaw, 2), "pitch": round(pitch, 2), "fov": round(fov, 2)}
+    fill_item = None
+    if fill:
+        fsrc, fmask = pano.fill_inputs(img, fill[0])
+        fs = out.with_name(out.stem + "-fill.png")
+        fm = p.dir / "masks" / f"{target.replace(':', '_')}-view-{cid}-fill.png"
+        fm.parent.mkdir(parents=True, exist_ok=True)
+        fsrc.save(fs)
+        fmask.save(fm)
+        fill_item = {"id": uuid.uuid4().hex[:8], "target": target, "kind": "fill_view", "source": p.rel(fs),
+                     "mask": p.rel(fm), "prompt": prompt, "people": _people_line(p, target), "strength": 1.0,
+                     "grow": 8, "feather": 12, "zoom": 1.0, "camera": None, "character": "", "erase": False,
+                     "whole": False, "engine": engine, "box": None, "t": time.time()}
+    rid = uuid.uuid4().hex[:8]          # the sharpen pass's edit id, so the editor can follow it
+
+    def fn(x):
+        ent = _picture_entry(p, x, target)
+        ent["candidates"] = list(ent.get("candidates") or [ent["file"]]) + [rel]
+        ent.update(file=rel, pinned=True, user=False, sig="view:" + cid)
+        ent["edits"] = list(ent.get("edits") or []) + [{"id": cid, "kind": "panorama_view", "prompt": "",
+                                                         "from": rec["file"], "camera": camera}]
+        if fill_item:
+            x.setdefault("edits_pending", []).append(fill_item)
+        elif body.get("refine", True):
+            x.setdefault("edits_pending", []).append({
+                "id": rid, "target": target, "kind": "refine", "source": rel, "mask": "",
+                "prompt": prompt, "strength": strength, "grow": 0, "feather": 0, "zoom": 1.0, "camera": None,
+                "character": "", "erase": False, "whole": False, "engine": engine, "box": None, "t": time.time()})
+    p.update(fn)
+    p.log(f"{target}: view captured from the panorama (yaw {yaw:.0f}°, pitch {pitch:.0f}°, fov {fov:.0f}°)")
+    _emit_state(p)
+    out_d = {"ok": True, "file": rel, "sharpness": round(pano.view_scale(rec["size"][0], fov, size[0]), 2)}
+    if fill_item:
+        out_d.update(_submit(p, until="keyframes"), edit=fill_item["id"], fill=round(1 - fill[1], 2))
+    elif body.get("refine", True):
+        out_d.update(_submit(p, until="keyframes"), edit=rid)
+    return out_d
 
 
 @app.post("/api/projects/{pid}/refs/{key}/pick")
@@ -1035,6 +1315,35 @@ def sound_stem(name: str | None) -> str:
     return slugify(Path(name or "audio").stem)[:40] or "audio"
 
 
+@app.put("/api/projects/{pid}/voices/{cid}")
+def set_voice(pid: str, cid: str, body: dict = Body(...)):
+    """A character's voice sample: `file` (an audio file already in the project: an upload or a cut from a clip) is
+    given to H3 in every clip where they speak (render.voice_refs 'auto'). An empty `file` stops using it; nothing
+    is deleted. Changing it re-renders the clips that use it."""
+    p = _project(pid)
+    f = str(body.get("file") or "").strip()
+    if f:
+        try:
+            path = p.path(f)
+        except ValueError:
+            raise HTTPException(403, "outside the project")
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXT:
+            raise HTTPException(400, "pick an audio file in the project (upload it first)")
+        secs = sound.duration(path)
+        if secs < 1.0:
+            raise HTTPException(400, "the voice sample needs at least one second of speech")
+
+    def fn(d):
+        voices = d.setdefault("voices", {})
+        if f:
+            voices[cid] = {"file": f, "user": True, "length": round(secs, 2), "t": time.time()}
+        else:
+            voices.pop(cid, None)
+    p.update(fn)
+    bus.emit(p.id, "project", {})
+    return _view(p)
+
+
 @app.post("/api/projects/{pid}/sound/voice_from_clip")
 def voice_from_clip(pid: str, body: dict = Body(...)):
     """A voice reference cut from a clip: its separated voices when they exist, else its whole sound."""
@@ -1119,18 +1428,8 @@ def _film_entry(p: Project) -> dict:
 
 
 def _map_range(timeline: list[dict], start: float, end: float) -> list[dict]:
-    import math
-    out = []
-    for seg in timeline:
-        s, e = max(start, seg["start"]), min(end, seg["end"])
-        if e > s or (start == end and seg["start"] <= start < seg["end"]):
-            a = int(math.floor((s - seg["start"]) * 24 + 0.01))
-            b = max(a, min(seg["frames"] - 1, int(math.ceil((max(e, s + 1 / 24) - seg["start"]) * 24 - 0.01)) - 1))
-            tf = int(seg.get("trimmed_first", 0))           # frames cut from the start of the clip at the join
-            a, b = a + tf, min(seg["clip_frames"] - 1, b + tf)
-            out.append({"shot": seg["shot"], "scene": seg["scene"], "start_frame": a, "end_frame": b,
-                        "clip_frames": seg["clip_frames"]})
-    return out
+    from moviemaker.assemble import map_range
+    return map_range(timeline, start, end)
 
 
 @app.get("/api/projects/{pid}/review")
@@ -1178,9 +1477,139 @@ def review(pid: str):
             "width": info["width"], "height": info["height"], "timeline": timeline,
             "peaks": json.loads(peaks_file.read_text()), "peaks_per_second": 50, "audio_tracks": audio_tracks,
             "thumbs": [p.rel(thumbs_dir / t) for t in thumbs], "thumb_every": 1.0,
-            "comments": rv.get("comments", []), "fix_plan": rv.get("fix_plan"),
+            "comments": rv.get("comments", []), "fix_plan": rv.get("fix_plan"), "story_check": rv.get("story_check"),
+            "subtitles": film.get("subtitles") or "", "cuts": d.get("cuts") or {"shots": [], "ranges": []},
+            "scenes": [{"id": sc.id, "title": sc.title, "shots": [{"id": sh.id, "duration": sh.duration_s,
+                        "poster": ((d["shots"].get(sh.id) or {}).get("clip") or {}).get("poster")}
+                       for sh in sc.shots]} for sc in plan.scenes] if plan else [],
             "fixes_pending": d.get("fixes_pending", []), "fixes_done": d.get("fixes_done", [])[-50:],
             "status": d["state"]}
+
+
+@app.get("/api/projects/{pid}/review/pauses")
+def review_pauses(pid: str, min_s: float = 2.0):
+    """Stretches of the film of `min_s` s or more without speech, with the shot and the lines around each
+    (separate the voices first for exact results). Cached per film and its voice tracks."""
+    p = _project(pid)
+    film = _film_entry(p)
+    d = p.load()
+    min_s = max(0.5, min(10.0, float(min_s)))
+    stems = sorted(f"{k}={v.get('sig', '')}" for k, v in (d.get("sound_assets") or {}).items() if k.startswith("stem:"))
+    key = hashlib.sha1(json.dumps([film.get("sig"), film["file"], stems, min_s]).encode()).hexdigest()[:12]
+    cache = p.dir / "work" / "review" / f"pauses-{key}.json"
+    if cache.is_file():
+        return json.loads(cache.read_text())
+    out = sound.pauses(d, p.plan(), p.dir, min_s)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(out))
+    return out
+
+
+def _clean_cuts(p: Project, body: dict) -> dict:
+    plan = p.plan()
+    if plan is None:
+        raise HTTPException(400, "no plan")
+    d = p.load()
+    ids = [s.id for _, s in plan.shots()]
+    shots = [s for s in ids if s in set(body.get("shots") or [])]
+    if ids and len(shots) >= len(ids):
+        raise HTTPException(400, "keep at least one shot in the film")
+    clip_frames = {s["shot"]: int(s.get("clip_frames") or 0) for s in (d.get("film") or {}).get("timeline") or []}
+    ranges = []
+    for r in body.get("ranges") or []:
+        sid = r.get("shot")
+        n = clip_frames.get(sid) or 10 ** 6
+        try:
+            a, b = int(r["a"]), int(r["b"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(400, "a cut needs a shot and its first and last frame (a, b)")
+        if sid not in ids or not 0 <= a <= b < n:
+            raise HTTPException(400, f"bad cut {r}")
+        if sid not in shots:
+            ranges.append({"id": r.get("id") or f"x{int(time.time() * 1000) % 10 ** 9}{len(ranges)}", "shot": sid,
+                           "a": a, "b": b})
+    return {"shots": shots, "ranges": ranges}
+
+
+@app.put("/api/projects/{pid}/cuts")
+def set_cuts(pid: str, body: dict = Body(...)):
+    """What the film leaves out: `shots` (whole shots, e.g. every shot of a scene) and `ranges`
+    ([{shot, a, b}] clip frames, inclusive). Replaces the old cuts; the film is put together again (nothing is
+    rendered again, nothing is deleted: send fewer cuts to put things back)."""
+    p = _project(pid)
+    _film_entry(p)
+    cuts = _clean_cuts(p, body)
+    p.update(lambda d: d.update(cuts=cuts))
+    p.log(f"film cuts: {len(cuts['shots'])} shot(s), {len(cuts['ranges'])} stretch(es) left out")
+    bus.emit(p.id, "project", {})
+    return _submit(p) | {"cuts": cuts}
+
+
+@app.post("/api/projects/{pid}/review/cut")
+def review_cut(pid: str, body: dict = Body(...)):
+    """Cut a stretch of the film (seconds on the film): a shot it covers whole is left out, a part of a shot is cut
+    from that shot. Added to the existing cuts; the film is put together again."""
+    from moviemaker.assemble import map_range
+    p = _project(pid)
+    film = _film_entry(p)
+    a, b = sorted((float(body.get("start", 0)), float(body.get("end", 0))))
+    if b - a < 1 / 24:
+        raise HTTPException(400, "select the stretch to cut first")
+    timeline = film.get("timeline") or []
+    cur = p.load().get("cuts") or {}
+    shots, ranges = list(cur.get("shots") or []), list(cur.get("ranges") or [])
+    for m in map_range(timeline, a, b):
+        seg = next(s for s in timeline if s["shot"] == m["shot"])
+        if min(b, seg["end"]) - max(a, seg["start"]) >= seg["duration"] - 1.5 / 24:
+            shots.append(m["shot"])
+        else:
+            ranges.append({"shot": m["shot"], "a": m["start_frame"], "b": m["end_frame"]})
+    cuts = _clean_cuts(p, {"shots": shots, "ranges": ranges})
+    p.update(lambda d: d.update(cuts=cuts))
+    p.log(f"cut {a:.2f}–{b:.2f} s from the film")
+    bus.emit(p.id, "review", {})
+    return _submit(p) | {"cuts": cuts}
+
+
+@app.post("/api/projects/{pid}/review/story_check")
+def review_story_check(pid: str):
+    """Start the story check: the reviewer LLM watches the film's frames and what is said WITHOUT the plan, writes the
+    story it understood and where it stumbled, then compares with the plan. Serious faults are added as review
+    comments with status 'suggested' (keep one by setting it 'open'). Runs in the background; poll GET .../review."""
+    from moviemaker import storycheck
+    p = _project(pid)
+    _film_entry(p)
+    sc = (p.load().get("review") or {}).get("story_check") or {}
+    if sc.get("status") == "running" and time.time() - float(sc.get("t") or 0) < 1800:
+        raise HTTPException(409, "the story check is already running")
+    s = config.load()
+
+    def work():
+        try:
+            storycheck.run(p, s, lambda m, *a: p.log(m))
+        except Exception as e:  # noqa: BLE001 - stored in review.story_check
+            p.log(f"story check failed: {e}", "warn")
+        bus.emit(p.id, "review", {})
+    p.update(lambda x: x.setdefault("review", {}).update(story_check={"status": "running", "t": time.time()}))
+    threading.Thread(target=work, daemon=True, name=f"story-check-{pid}").start()
+    return {"status": "running"}
+
+
+@app.post("/api/projects/{pid}/film/subtitles")
+def make_subtitles(pid: str):
+    """Write (or write again) `<film>.srt` for the current film from its planned lines and narration."""
+    from moviemaker import subtitles
+    p = _project(pid)
+    film = _film_entry(p)
+    plan = p.plan()
+    if plan is None:
+        raise HTTPException(400, "no plan")
+    out = subtitles.write(p.load(), plan, p.dir, p.dir / film["file"], film.get("timeline") or [])
+    if out is None:
+        raise HTTPException(400, "nobody speaks in this film")
+    p.update(lambda d: d["film"].update(subtitles=p.rel(out)))
+    bus.emit(p.id, "project", {})
+    return {"file": p.rel(out)}
 
 
 def _safe(name: str) -> str:
@@ -1670,6 +2099,7 @@ async def no_stale_pages(request, call_next):
     return response
 
 
+app.mount("/share", share_site.site)
 app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
 
 
@@ -1681,4 +2111,5 @@ def main() -> None:
     if host not in ("127.0.0.1", "localhost", "::1") and not d.get("token"):
         raise SystemExit("Settings → Dashboard: set an access token before listening beyond this machine.")
     print(f"Movie Maker dashboard: http://{host}:{port}")
+    share_site.serve()
     uvicorn.run(app, host=host, port=port, log_level="warning")

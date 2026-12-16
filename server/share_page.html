@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shared for review</title>
+<meta name="claude:search" content="A small screening room: draft films, pictures and texts shared with friends for feedback. Pick one from the shelf, watch it, write notes at the exact second, and copy all notes to send back in a chat. Deep red cinema look with a large player. Also known as a video review page or feedback page.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito+Sans:wght@400;700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#7a1020;--deep:#5c0a17;--ink:#fff4e6;--soft:#f6cfc4;--butter:#ffd97a;--card:#fff4e6;--dark:#31060d}
+:root[data-theme=dark]{--bg:#4a0913;--deep:#33060d}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#4a0913;--deep:#33060d}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Nunito Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,button{font-family:Fredoka,"Trebuchet MS",sans-serif}
+h1{font-size:20px;font-weight:600;margin:0}h2{font-size:clamp(32px,4.6vw,50px);line-height:1.05;font-weight:600;margin:0 0 8px;text-wrap:balance}
+h3{font-size:22px;font-weight:600;margin:0 0 14px}p{margin:0}
+.band{padding:20px max(5vw,16px)}.in{max-width:1180px;margin:auto}
+header .in{display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline;justify-content:space-between}header p{color:var(--soft)}
+#stage .in{display:grid;grid-template-columns:auto minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:start}
+#screen{background:#000;border-radius:14px;overflow:hidden;box-shadow:0 18px 50px #0007;width:min(100%,calc(80vh*var(--r,.5625)),720px);aspect-ratio:var(--r,.5625)}
+#screen:has(.text){aspect-ratio:auto;background:var(--card);color:#2a0a0e;width:min(100%,640px);max-height:80vh;overflow:auto}
+#screen video,#screen img{display:block;width:100%;height:100%;object-fit:contain}
+.text{padding:24px;white-space:pre-wrap;overflow-wrap:anywhere}
+@supports not (height:1dvh){#screen{max-height:80vh}}
+#meta{color:var(--soft);margin-bottom:20px}
+button{font-size:16px;font-weight:600;min-height:44px;padding:8px 18px;border:0;border-radius:22px;cursor:pointer;background:var(--butter);color:var(--dark)}
+button.quiet{background:none;color:var(--ink);box-shadow:inset 0 0 0 2px #fff6}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--butter);outline-offset:3px}
+label{display:block;font-weight:700;margin:0 0 6px}
+textarea,input{width:100%;font:16px/1.4 "Nunito Sans",system-ui,sans-serif;padding:11px 13px;border:0;border-radius:10px;background:var(--card);color:#2a0a0e}
+textarea{min-height:84px;resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0 22px}
+#notes{list-style:none;margin:0 0 18px;padding:0}#notes li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:start;padding:10px 0;border-top:1px solid #fff3}
+#notes button{min-height:36px;padding:4px 12px;font-size:15px}#notes p{overflow-wrap:anywhere;padding-top:5px}#empty{color:var(--soft);margin-bottom:18px}
+#shelf{background:var(--deep);padding-block:32px 48px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:18px;margin-bottom:34px}
+.tile{display:block;color:inherit;text-decoration:none;border-radius:12px}.tile span{display:grid;place-items:center;aspect-ratio:3/4;border-radius:12px;overflow:hidden;background:var(--card);color:var(--dark);font:600 20px Fredoka,sans-serif}
+.tile img{width:100%;height:100%;object-fit:cover}.tile b{display:block;margin-top:8px;line-height:1.25}.tile small{font-size:14px;color:var(--soft)}
+.tile[aria-current=true] span{box-shadow:0 0 0 4px var(--butter)}
+#out{margin-bottom:20px}[hidden]{display:none!important}
+@media(max-width:760px){#stage .in{grid-template-columns:minmax(0,1fr)}#screen{margin:auto;width:min(100%,calc(72vh*var(--r,.5625)))}}
+</style>
+</head>
+<body>
+<header class="band"><div class="in"><h1>Shared for review</h1><p>Drafts. Watch, write what you notice, then send your notes back.</p></div></header>
+<main>
+<section id="stage" class="band"><div class="in">
+  <div id="screen"></div>
+  <div>
+    <h2 id="title">Loading…</h2><p id="meta"></p>
+    <form id="form">
+      <label for="note" id="lab">Your note</label>
+      <textarea id="note" placeholder="What looks wrong, or what made you laugh?"></textarea>
+      <div class="row"><button id="add">Add note</button></div>
+    </form>
+    <ul id="notes"></ul><p id="empty">No notes on this one yet.</p>
+    <label for="who">Your name</label><input id="who" autocomplete="name" placeholder="So we know who wrote it">
+    <div class="row"><button id="copy" type="button">Copy all my notes</button></div>
+    <p id="said" role="status"></p>
+    <textarea id="out" readonly hidden aria-label="Your notes as text"></textarea>
+    <p id="keep" style="color:var(--soft)">Notes stay in this browser only. Copy them and paste them in a chat to send them.</p>
+  </div>
+</div></section>
+<section id="shelf" class="band"><div class="in" id="groups"></div></section>
+</main>
+<script>
+{
+const $=id=>document.getElementById(id),el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+const KEY='review-notes-v1';let store={who:'',notes:[]},items=[],cur=null,vid=null;
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s&&Array.isArray(s.notes))store=s}catch{}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(store))}catch{}};
+const mm=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+const day=d=>{const[y,m,n]=d.split('-').map(Number);return new Date(y,m-1,n).toLocaleDateString(undefined,{day:'numeric',month:'short'})};
+const stamp=()=>{const f=cur&&cur.kind==='film';$('lab').textContent=f?'Your note at '+mm(vid?vid.currentTime:0):'Your note'};
+function draw(){
+  const mine=store.notes.filter(n=>n.id===cur.id).sort((a,b)=>(a.at??0)-(b.at??0));
+  $('empty').hidden=mine.length>0;$('copy').disabled=!store.notes.length;
+  $('notes').replaceChildren(...mine.map(n=>el('li',{},
+    n.at==null?el('span'):el('button',{type:'button',textContent:mm(n.at),ariaLabel:'Go to '+mm(n.at),onclick(){if(vid){vid.currentTime=n.at;vid.pause()}}}),
+    el('p',{textContent:n.text+(n.v!==cur.v?' (about an earlier version)':'')}),
+    el('button',{type:'button',className:'quiet',textContent:'Delete',onclick(){store.notes=store.notes.filter(x=>x!==n);save();draw()}}))));
+}
+function show(){
+  const h=location.hash.slice(1);cur=items.find(i=>i.id===h)||items[0];if(!cur)return;
+  const s=$('screen');vid=null;s.style.setProperty('--r',cur.w?cur.w/cur.h:.75);
+  if(cur.kind==='film'){vid=el('video',{controls:true,playsInline:true,preload:'metadata',poster:cur.poster,src:cur.src});
+    vid.addEventListener('timeupdate',stamp);vid.addEventListener('seeking',stamp);
+    vid.addEventListener('error',()=>{$('said').textContent='This film did not load. Reload the page to try again.'});s.replaceChildren(vid)}
+  else if(cur.kind==='picture'){const i=el('img',{src:cur.src,alt:cur.title});i.onload=()=>s.style.setProperty('--r',i.naturalWidth/i.naturalHeight);s.replaceChildren(i)}
+  else{const t=el('div',{className:'text',textContent:'Loading…'}),c=cur;s.replaceChildren(t);fetch(c.src).then(r=>r.ok?r.text():Promise.reject()).then(x=>t.textContent=x).catch(()=>t.textContent='This text did not load. Reload the page to try again.')}
+  $('title').textContent=cur.title;$('said').textContent='';$('out').hidden=true;
+  $('meta').textContent=[cur.group,cur.status,cur.sec?Math.round(cur.sec)+' seconds':'',cur.v>1?'version '+cur.v:'',day(cur.date)].filter(Boolean).join(' · ');
+  for(const a of document.querySelectorAll('.tile'))a.setAttribute('aria-current',a.hash==='#'+cur.id);
+  stamp();draw();
+}
+$('form').addEventListener('submit',e=>{e.preventDefault();const t=$('note').value.trim();if(!t||!cur)return $('note').focus();
+  store.notes.push({id:cur.id,v:cur.v,title:cur.title,group:cur.group,at:vid?vid.currentTime:null,text:t});save();$('note').value='';draw()});
+$('note').addEventListener('focus',()=>{if(vid)vid.pause()});
+$('who').value=store.who||'';$('who').addEventListener('input',()=>{store.who=$('who').value;save()});
+$('copy').addEventListener('click',async()=>{
+  const by=new Map;for(const n of store.notes){const k=n.group+' – '+n.title+' (version '+n.v+')';by.set(k,[...(by.get(k)||[]),n])}
+  const txt=(store.who?'Notes from '+store.who+'\n\n':'')+[...by].map(([k,l])=>k+'\n'+l.sort((a,b)=>(a.at??0)-(b.at??0)).map(n=>'- '+(n.at==null?'':mm(n.at)+' ')+n.text).join('\n')).join('\n\n');
+  try{await navigator.clipboard.writeText(txt);$('said').textContent='Copied. Paste it in a chat to send it.'}
+  catch{$('out').hidden=false;$('out').value=txt;$('out').select();$('said').textContent='Select the text below and copy it.'}});
+fetch('items.json').then(r=>r.ok?r.json():Promise.reject()).then(d=>{items=d;
+  const g=new Map;for(const i of items)g.set(i.group,[...(g.get(i.group)||[]),i]);
+  $('groups').replaceChildren(...[...g].flatMap(([n,l])=>[el('h3',{textContent:n}),el('div',{className:'grid'},...l.map(i=>el('a',{className:'tile',href:'#'+i.id},
+    el('span',{},i.poster?el('img',{src:i.poster,alt:'',loading:'lazy'}):'Text'),el('b',{textContent:i.title}),el('small',{textContent:[i.status,i.sec?Math.round(i.sec)+' s':''].filter(Boolean).join(' · ')}))))]));
+  show();addEventListener('hashchange',()=>{show();$('stage').scrollIntoView()});
+}).catch(()=>{$('title').textContent='The list did not load';$('meta').textContent='Reload the page to try again.'});
+}
+</script>
+</body>
+</html>
