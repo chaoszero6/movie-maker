@@ -157,8 +157,9 @@ def films() -> list[dict]:
     posted, mm = status.posted(), _entries()
     given = {}
     for d in status.days(400):
-        if d["film"]["slug"]:
-            given[d["film"]["slug"]] = (d["date"], d["evening"]["state"])
+        for film, post in (("film", "evening"), ("film2", "noon")):
+            if d[film] and d[film]["slug"]:
+                given[d[film]["slug"]] = (d["date"], (d[post] or {}).get("state", "pending"))
     rows = []
     for e in status.queue():
         day, post_state = given.get(e["slug"], ("", ""))
@@ -168,13 +169,25 @@ def films() -> list[dict]:
 
 
 # ---- giving a day its film --------------------------------------------------------------------------------------------
-def day_film(day: str) -> str:
-    f = paths.DAILY / day / "slug"
+def _slot_dir(day: str, slot: str) -> Path:
+    """Where a day's film is noted: the day itself for the main post, film2/ for the second post (post_evening.sh POST_SLOT=noon)."""
+    return paths.DAILY / day / "film2" if slot == "noon" else paths.DAILY / day
+
+
+def day_film(day: str, slot: str = "evening") -> str:
+    f = _slot_dir(day, slot) / "slug"
     return f.read_text(encoding="utf-8").strip() if f.is_file() else ""
 
 
-def assign(day: str, entry: str) -> str:
-    """Give `day` this film. Refuses a second film on the same day."""
+def free_slot(day: str) -> str:
+    """The post of `day` that has no film yet, the earlier one first; '' when the day is full."""
+    sc = settings.get("schedule")
+    slots = ["evening"] if schedule.posts_on(day) == 1 else sorted(["evening", "noon"], key=lambda s: sc[f"{s}_time"])
+    return next((s for s in slots if not day_film(day, s)), "")
+
+
+def assign(day: str, entry: str, slot: str = "evening") -> str:
+    """Give this post of `day` this film. Refuses a second film for the same post."""
     _need_other()
     if not DAY.match(day):
         raise ValueError("the day must look like 2026-12-14")
@@ -183,9 +196,9 @@ def assign(day: str, entry: str) -> str:
         raise ValueError("that film is not waiting")
     if not (paths.STORIES / row["slug"] / "clips" / "film.mp4").is_file():
         raise ValueError("the film file is missing")
-    if day_film(day):
-        raise ValueError(f"{day} already has a film ({day_film(day)}): one post a day")
-    d = paths.DAILY / day
+    if day_film(day, slot):
+        raise ValueError(f"{day} already has a film ({day_film(day, slot)}): " + ("one post a day" if schedule.posts_on(day) == 1 else "that post is taken"))
+    d = _slot_dir(day, slot)
     d.mkdir(parents=True, exist_ok=True)
     (d / "slug").write_text(row["slug"] + "\n", encoding="utf-8")
     with open(d / "status.log", "a", encoding="utf-8") as fh:
@@ -194,11 +207,11 @@ def assign(day: str, entry: str) -> str:
     return row["slug"]
 
 
-def take_next(day: str) -> str:
-    """The film of a scheduled post: the day's own film, else the next waiting one. '' when nothing waits."""
+def take_next(day: str, slot: str = "evening") -> str:
+    """The film of a scheduled post: the one given to it, else the next waiting one. '' when nothing waits."""
     _need_other()
-    if day_film(day):
-        return day_film(day)
+    if day_film(day, slot):
+        return day_film(day, slot)
     waiting = [e["entry"] for e in status.queue() if e["state"] == "waiting"]
-    e = schedule.pick(waiting, day, 1)
-    return assign(day, e) if e else ""
+    e = schedule.pick(waiting, day, 2 if slot == "noon" else 1)
+    return assign(day, e, slot) if e else ""

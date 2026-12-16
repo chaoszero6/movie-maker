@@ -167,38 +167,11 @@ copy_to_245() {   # <slug>
     return 1
 }
 
-# Wait for every other hahakids-* timer that fires within the next WAIT_WINDOW_H hours (default 3), and for its
-# service to finish, so a scheduled post (e.g. Instagram at 07:00) is not cut off by the power-off.
+# Wait for other running or imminent channel jobs, so the power-off cuts none of them (channel/power.py)
 wait_other_jobs() {
-    local horizon=$(( $(date +%s) + ${WAIT_WINDOW_H:-3} * 3600 )) t svc next nexts busy
-    local cap=$(( horizon + 3600 )) lim films
-    local fcap=$(( $(date +%s) + ${FOLLOW_WAIT_H:-10} * 3600 ))   # another channel's film (made after this job) may take hours
-    local soon=$(( $(date +%s) + 1800 ))
-    while :; do
-        busy=""; films=""
-        for t in $(systemctl list-units --type=timer --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
-            [ "$t" = hahakids-daily-film.timer ] && continue
-            svc="${t%.timer}.service"
-            next=$(systemctl show -p NextElapseUSecRealtime --value "$t")
-            nexts=$( [ -n "$next" ] && [ "$next" != "n/a" ] && date -d "$next" +%s 2>/dev/null || echo 0 )
-            # the weekend 12:35 post has its own power cycle (Home Assistant switches the PC on again for it), so
-            # it is waited for only when it is due within 30 minutes or already running
-            lim=$horizon; [ "$t" = hahakids-noon-post.timer ] && lim=$soon
-            if { [ "$nexts" -gt 0 ] && [ "$nexts" -le "$lim" ]; } || systemctl is-active --quiet "$svc"; then busy="$busy $t"; fi
-        done
-        for svc in $(systemctl list-units --type=service --state=active --plain --no-legend 'hahakids-*' | awk '{print $1}'); do
-            [ "$svc" = hahakids-daily-film.service ] || busy="$busy $svc"
-        done
-        # a post of another channel (channel/registry.py) must not be cut off by the power-off either
-        for svc in $(systemctl list-units --type=service --state=active,activating --plain --no-legend 'mmchan-*' | awk '{print $1}'); do
-            busy="$busy $svc"; case "$svc" in mmchan-*-film.service) films=1;; esac
-        done
-        [ -z "$busy" ] && return 0
-        [ "$(date +%s)" -ge "$( [ -n "$films" ] && echo "$fcap" || echo "$cap")" ] && { log "still waiting for$busy at the cap; going on"; return 0; }
-        [ "${said:-}" = "$busy" ] || { log "waiting for other channel jobs:$busy"; said="$busy"; }
-        [ "$DRY_RUN" = 1 ] && { log "(dry run: not waiting)"; return 0; }
-        sleep 30
-    done
+    if [ "$DRY_RUN" = 1 ]; then log "(dry run: not waiting for other jobs)"; return 0; fi
+    local l
+    while IFS= read -r l; do [ -n "$l" ] && log "$l"; done < <(ch power-wait 2>> "$JOB/run.log")
 }
 
 notify_and_power_off() {   # <status> [detail]

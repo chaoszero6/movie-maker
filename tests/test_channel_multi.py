@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from channel import analytics, browser, films, heal, paths, preflight, registry, settings, status, tasks, timers
+from channel import analytics, browser, films, ha, heal, paths, preflight, registry, settings, status, tasks, timers
 from server import channel_api
 from tests._chan import patch_paths
 
@@ -344,7 +344,7 @@ def test_api_add_list_and_pick_a_channel(api):
 
 def test_api_keeps_main_only_things_off_other_channels(api):
     api.post("/api/channels", json={"name": "Penguin"})
-    for m, u in (("post", "writer/start"), ("post", "cleanup/scan"), ("post", "run")):
+    for m, u in (("post", "writer/start"), ("post", "run")):
         assert getattr(api, m)(f"/api/channel/{u}?channel=penguin", json={"job": "evening"}).status_code == 400
     assert api.get("/api/channel/films").status_code == 400
     assert api.get("/api/channel/films?channel=penguin").json()["films"] == []
@@ -384,3 +384,41 @@ def test_holder_names_the_channel_only_while_the_lock_is_held(tmp_path, monkeypa
     with browser.hold():
         assert browser.holder("browser")["channel"] == registry.current()["id"]
     assert browser.holder("browser") is None
+
+
+def test_a_two_post_day_gets_two_timers_two_film_slots_and_a_second_wake(tmp_path, monkeypatch):
+    patch_paths(monkeypatch, tmp_path / "data")
+    monkeypatch.setattr(paths, "CHANNELS", tmp_path / "channels")
+    cid = registry.create("Two A Day")["id"]
+    with paths.use(registry.folder(cid)):
+        settings.save({"schedule": {"post_days": ["mon", "tue"], "films_per_day": {"mon": 2}, "evening_time": "19:00", "noon_time": "12:00"}})
+        units = timers.render()
+        assert "*-*-* 12:00:00" in units[f"mmchan-{cid}-noon.timer"] and "OnCalendar=Mon *" in units[f"mmchan-{cid}-noon.timer"]
+        assert "POST_SLOT=noon" in units[f"mmchan-{cid}-noon.service"]
+        monday, tuesday = "2026-12-21", "2026-12-22"
+        assert films.free_slot(monday) == "noon"
+        (paths.DAILY / monday / "film2").mkdir(parents=True)
+        (paths.DAILY / monday / "film2" / "slug").write_text("a\n")
+        assert films.free_slot(monday) == "evening" and films.day_film(monday) == "" and films.day_film(monday, "noon") == "a"
+        (paths.DAILY / tuesday).mkdir(parents=True)
+        (paths.DAILY / tuesday / "slug").write_text("b\n")
+        assert films.free_slot(tuesday) == ""
+    second = [j for j in ha.jobs() if j["label"] == "Two A Day: second post"]
+    assert second and second[0]["on"] == "11:55" and second[0]["days"] == ["mon"]
+
+
+def test_cleanup_of_another_channel_needs_the_post_and_the_project_copy(tmp_path, monkeypatch):
+    import runpy
+    patch_paths(monkeypatch, tmp_path / "data")
+    monkeypatch.setattr(paths, "CHANNELS", tmp_path / "channels")
+    monkeypatch.setattr(paths, "REPO", tmp_path)
+    cid = registry.create("Clean Me")["id"]
+    mod = runpy.run_path(str(paths.CODE / "jobs" / "cleanup" / "dry_run_mp4.py"))
+    with paths.use(registry.folder(cid)):
+        entry = paths.QUEUE / "01-film-a"
+        entry.mkdir(parents=True)
+        (entry / "mm.json").write_text('{"project": "p1", "film": "F.mp4"}')
+        assert mod["project_copy"]("film-a") is None
+        (tmp_path / "projects" / "p1").mkdir(parents=True)
+        (tmp_path / "projects" / "p1" / "F.mp4").write_bytes(b"x")
+        assert mod["project_copy"]("film-a").name == "F.mp4"

@@ -12,6 +12,7 @@ from pathlib import Path
 from . import paths, registry, settings, status
 
 UNIT_DIR = Path("/etc/systemd/system")
+WEBHOOK_DIR = Path("/root/temp")                    # the Home Assistant switch-off webhooks (root-only files)
 SERVICES = {"film": "hahakids-daily-film", "evening": "hahakids-evening-post", "noon": "hahakids-noon-post"}
 TIME_KEY = {"film": "film_time", "evening": "evening_time", "noon": "noon_time"}
 DESC = {"film": "Haha Kids Tamil daily film at {t} (PC powered on by Home Assistant at {ha})",
@@ -55,6 +56,10 @@ def _env_lines() -> str:
     return "" if paths.is_main() else f"Environment=CHANNEL_DATA={paths.DATA}\n"
 
 
+def noon_unit() -> str:
+    return status.unit_prefix() + "noon"
+
+
 def film_unit() -> str:
     """The unit (without suffix) that makes the film of a channel other than the main one (channel/making.py)."""
     return status.unit_prefix() + "film"
@@ -68,10 +73,22 @@ def _other() -> dict[str, str]:
     days = [d for d in WD if d in settings.get("schedule.post_days", [])]
     if days:
         t = settings.get("schedule.evening_time")
+        # Home Assistant wakes the PC for this post: a slow boot past the time must still run it (the script has its own time window)
+        late = "true" if (WEBHOOK_DIR / f"pc-{registry.current()['id']}-webhook.url").is_file() else "false"
         out[f"{post_unit()}.timer"] = (f"[Unit]\nDescription={name}: post at {t} on {', '.join(days)}\n\n[Timer]\nOnCalendar={','.join(d.capitalize() for d in days)} *-*-* {t}:00\n"
-                                       f"Persistent=false\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n")
+                                       f"Persistent={late}\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n")
         out[f"{post_unit()}.service"] = (f"[Unit]\nDescription={name}: post the next film\nAfter=network-online.target docker.service\nWants=network-online.target\n\n[Service]\n"
                                          f"Type=oneshot\nUser=root\nEnvironment=HOME=/root\n{_env_lines()}WorkingDirectory={paths.DATA}\n"
+                                         f"ExecStart=/bin/bash {paths.CODE}/jobs/daily/post_evening.sh\nTimeoutStartSec=infinity\n")
+    from . import schedule
+    two = schedule.two_post_days()
+    if two:
+        t = settings.get("schedule.noon_time")
+        late = "true" if (WEBHOOK_DIR / f"pc-{registry.current()['id']}-webhook.url").is_file() else "false"
+        out[f"{noon_unit()}.timer"] = (f"[Unit]\nDescription={name}: second post at {t} on {', '.join(two)}\n\n[Timer]\nOnCalendar={','.join(d.capitalize() for d in two)} *-*-* {t}:00\n"
+                                       f"Persistent={late}\nAccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n")
+        out[f"{noon_unit()}.service"] = (f"[Unit]\nDescription={name}: post the day's second film\nAfter=network-online.target docker.service\nWants=network-online.target\n\n[Service]\n"
+                                         f"Type=oneshot\nUser=root\nEnvironment=HOME=/root\n{_env_lines()}Environment=POST_SLOT=noon\nWorkingDirectory={paths.DATA}\n"
                                          f"ExecStart=/bin/bash {paths.CODE}/jobs/daily/post_evening.sh\nTimeoutStartSec=infinity\n")
     m = settings.get("making", {})
     if m.get("when") in ("after_main", "time"):
@@ -88,7 +105,7 @@ def _other() -> dict[str, str]:
 
 
 def _own_timers() -> list[str]:
-    return [f"{post_unit()}.timer", f"{film_unit()}.timer"]
+    return [f"{post_unit()}.timer", f"{noon_unit()}.timer", f"{film_unit()}.timer"]
 
 
 def render() -> dict[str, str]:
@@ -122,7 +139,7 @@ def diff() -> list[dict]:
         new = render()
         for name in _own_timers():
             if name not in new and _enabled(name):
-                why = "no posting days are chosen" if name.startswith(post_unit()) else "film making is off or has no set time"
+                why = {f"{post_unit()}.timer": "no posting days are chosen", f"{noon_unit()}.timer": "no day has two posts"}.get(name, "film making is off or has no set time")
                 res.append({"unit": name, "diff": f"the timer is switched off: {why}\n"})
     return res
 
@@ -215,6 +232,8 @@ def retry_now(day: str, slot: str) -> dict:
     """Start the repost service at once (it runs even if the posting time has passed)."""
     name = f"{status.unit_prefix()}repost-{day}-{slot}"
     units = repost_units(day, slot, (dt.datetime.now() + dt.timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M"))
+    if not paths.is_main():          # "Post now" from someone at the PC: a fresh boot must not look like a Home Assistant one
+        units[f"{name}.service"] = units[f"{name}.service"].replace("Environment=FORCE_RUN=1\n", "Environment=FORCE_RUN=1\nEnvironment=FORCE_HA_BOOT=0\n")
     (UNIT_DIR / f"{name}.service").write_text(units[f"{name}.service"], encoding="utf-8")
     _sh("systemctl", "daemon-reload")
     _sh("systemctl", "start", "--no-block", f"{name}.service")

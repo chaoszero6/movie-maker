@@ -503,3 +503,7 @@ a.ch-chip:hover { border-color: var(--faint); text-decoration: none; }
 .ch-jobs{display:flex;flex-direction:column;gap:10px;margin-bottom:10px}.ch-jobs:empty{display:none}#toasts .ch-jobcard{max-width:min(520px,92vw)}
 .voicebox { margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line2); display: flex; flex-direction: column; gap: 4px; }
 .voicebox audio { width: 100%; height: 28px; }
+
+/* Channel tab: cards that follow each other don't touch */
+.ch > .card, .ch > div:not(:empty), .ch .ch-grid { margin-bottom: 14px; }
+.ch .card h3 { margin-top: 14px; }

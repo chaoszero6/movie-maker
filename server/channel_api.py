@@ -1,7 +1,7 @@
 """REST API of the Channel tab (/api/channel/*): a channel's status, settings, queue or films, schedule, posting, analytics, cleanup.
 
 Every call works on one channel: ?channel=<id>, without it the main channel (hahakidstamil). /api/channels lists, adds, renames and archives channels.
-The Tamil story writer, the 04:00 film job, Home Assistant and the cleanup exist for the main channel only.
+The Tamil story writer and the 04:00 film job exist for the main channel only.
 All logic lives in the `channel` package; this file only maps HTTP to it. Long browser tasks run as background jobs (GET /jobs/<id>).
 """
 from __future__ import annotations
@@ -41,7 +41,7 @@ UNITS = {"film": "hahakids-daily-film", "evening": "hahakids-evening-post", "noo
 
 def _units() -> dict[str, str]:
     """The channel's own jobs. Another channel has its film job (channel/making.py) and its post."""
-    return UNITS if paths.is_main() else {"make": timers.film_unit(), "evening": timers.post_unit()}
+    return UNITS if paths.is_main() else {"make": timers.film_unit(), "evening": timers.post_unit(), "noon": timers.noon_unit()}
 
 
 def _main_only() -> None:
@@ -104,7 +104,10 @@ def channel_change(cid: str, body: dict = Body(...)):
                 if cid != registry.MAIN and status.running(own=True):
                     raise ValueError("a post of this channel is running")
                 timers.switch_off()
-            return registry.update(cid, name=body.get("name"), archived=body.get("archived"))
+            out = registry.update(cid, name=body.get("name"), archived=body.get("archived"))
+            if body.get("archived") is not None:
+                out["ha"] = ha.sync_quietly()
+            return out
     except KeyError:
         raise HTTPException(404, "no such channel") from None
     except (ValueError, RuntimeError) as e:
@@ -408,6 +411,7 @@ def run_now(body: dict = Body(...)):
 def films_list():
     _other_only()
     return {"films": films.films(), "available": films.available(), "today": time.strftime("%Y-%m-%d"), "today_film": films.day_film(time.strftime("%Y-%m-%d")),
+            "today_slot": films.free_slot(time.strftime("%Y-%m-%d")), "today_posts": schedule.posts_on(time.strftime("%Y-%m-%d")),
             "series": settings.get("series"), "schedule": settings.get("schedule"), "platforms": {p: settings.platform_state(p) for p in preflight.PLATFORMS}}
 
 
@@ -440,11 +444,14 @@ def films_post(body: dict = Body(...)):
             raise ValueError("pick a time in the future")
         if not at and status.running(own=True):
             raise ValueError("a post of this channel is already running")
-        films.assign(day, str(body.get("entry") or ""))
-        r = timers.schedule_repost(day, "evening", at) if at else timers.retry_now(day, "evening")
+        slot = films.free_slot(day)
+        if not slot:
+            raise ValueError(f"{day} already has its {'two films' if schedule.posts_on(day) == 2 else 'film'}")
+        films.assign(day, str(body.get("entry") or ""), slot)
+        r = timers.schedule_repost(day, slot, at) if at else timers.retry_now(day, slot)
     except (ValueError, RuntimeError) as e:
         _bad(e)
-    return {**r, "day": day, "slot": "evening"}
+    return {**r, "day": day, "slot": slot, **({"ha": ha.sync_quietly()} if at else {})}
 
 
 # ---------------------------------------------------------------------------------------------- stories: queue, schedule, writer
@@ -556,27 +563,28 @@ def timers_preview(body: dict = Body(default={})):
 
 
 @router.post("/timers/apply")
-def timers_apply(body: dict = Body(default={})):
-    res = {"timers": None, "ha": None}
-    if not paths.is_main():                                  # no Home Assistant: this channel posts only while the PC is on
-        try:
-            return {**res, "timers": timers.apply()}
-        except RuntimeError as e:
-            _bad(e, 500)
+def timers_apply():
+    """Rewrite this channel's timers, then make Home Assistant match every channel's schedule."""
     try:
-        res["ha"] = ha.sync()
-        if not res["ha"].get("ok") and not body.get("ha_confirmed"):
-            raise HTTPException(409, f"Home Assistant was not updated ({res['ha'].get('skipped') or 'sync failed'}). Change the power-on times in Home Assistant "
-                                     "yourself and tick \"I changed Home Assistant myself\", or turn the sync on in Settings.")
-    except ha.HAError as e:
-        if not body.get("ha_confirmed"):
-            raise HTTPException(409, f"Home Assistant: {e}. Fix it, or tick \"I changed Home Assistant myself\".")
-        res["ha"] = {"ok": False, "error": str(e)}
-    try:
-        res["timers"] = timers.apply()
+        res = timers.apply()
     except RuntimeError as e:
         _bad(e, 500)
-    return res
+    return {"timers": res, "ha": ha.sync_quietly()}
+
+
+@router.get("/ha/schedule")
+def ha_schedule():
+    """What Home Assistant should hold now: every job's switch-on time and switch-off URL."""
+    cfg = ha.config()
+    return {"enabled": cfg["enabled"], "host": cfg["host"], "jobs": ha.plan()}
+
+
+@router.post("/ha/refresh")
+def ha_refresh():
+    try:
+        return ha.sync()
+    except ha.HAError as e:
+        _bad(e, 502)
 
 
 @router.post("/ha/test")
@@ -591,11 +599,10 @@ def ha_test():
 def repost(body: dict = Body(...)):
     try:
         r = timers.schedule_repost(str(body["day"]), str(body["slot"]), str(body["at"]))
-        r.update(day=str(body["day"]), slot=str(body["slot"]))
-        r["ha"] = {} if not paths.is_main() else ha.oneoff(__import__("datetime").datetime.strptime(str(body["at"]), "%Y-%m-%d %H:%M"))
-        return r
-    except (ValueError, KeyError, RuntimeError, ha.HAError) as e:
+    except (ValueError, KeyError, RuntimeError) as e:
         _bad(e)
+    r.update(day=str(body["day"]), slot=str(body["slot"]), ha=ha.sync_quietly())
+    return r
 
 
 @router.post("/retry")
@@ -780,13 +787,11 @@ def cleanup_get():
 
 @router.post("/cleanup/scan")
 def cleanup_scan():
-    _main_only()
     return _bg("cleanup-scan", cleanup.scan)
 
 
 @router.post("/cleanup/delete")
 def cleanup_delete(body: dict = Body(...)):
-    _main_only()
     sel, conf = [str(p) for p in body.get("paths", [])], str(body.get("confirm", ""))
     if not sel:
         _bad(ValueError("nothing selected"))

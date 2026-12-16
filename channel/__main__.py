@@ -42,13 +42,22 @@ def main(argv: list[str]) -> int:
         from . import browser
         browser.note_holder(args[0])
         return 0
+    if cmd == "power-wait":                                # before a power-off: wait for other jobs (channel/power.py)
+        from . import power
+        power.wait(lambda m: print(m, flush=True))
+        return 0
+    if cmd == "ha-sync":                                   # make Home Assistant match the schedules
+        from . import ha
+        r = ha.sync_quietly()
+        print(json.dumps({k: v for k, v in r.items() if k != "jobs"}))
+        return 0 if r["ok"] else 1
     if cmd == "hand-note":
         from . import tasks
         print(tasks.hand_note())
         return 0
-    if cmd == "next-film" and args:                         # next-film <day>: give the day the next waiting film (other channels); prints its slug
+    if cmd == "next-film" and args:                         # next-film <day> [evening|noon]: give the day the next waiting film (other channels); prints its slug
         from . import films
-        print(films.take_next(args[0]) or "")
+        print(films.take_next(args[0], args[1] if len(args) > 1 else "evening") or "")
         return 0
     if cmd == "llm-test" and args:
         from . import llm
@@ -116,8 +125,13 @@ def main(argv: list[str]) -> int:
         print(w["run_from"], w["run_until"], w["boot_from"], w["boot_to"])
         return 0
     if cmd == "make-film":
-        from . import making
-        return making.run(force="--force" in args)
+        from . import ha, making, power, registry
+        force = "--force" in args
+        rc = making.run(force=force)
+        m = settings.get("making", {})
+        if not force and m.get("when") == "time":           # Home Assistant woke the PC for this film: switch it off again
+            power.off_if_woken(m["time"], ha.webhook(registry.current()["id"], ha.config()), rc == 0, lambda t: print(t, flush=True))
+        return rc
     if cmd == "start-followers":
         from . import making
         try:

@@ -1,44 +1,17 @@
-# Home Assistant setup for the Channel tab (one time, by the owner)
+# Home Assistant: the PC switches on and off by itself
 
-The PC is switched on by Home Assistant (HA) shortly before each job and switched off after it (webhook + `switch-off.sh`). To let the
-Channel tab change those power-on times (Schedule tab) and wake the PC for a rescheduled post, HA needs four time helpers, and its existing
-"power on" automations must read the times from them. Nothing about the webhooks changes.
+Home Assistant (HA) on 192.168.0.245 powers the PC plug. The dashboard writes its plug automations from the schedules of every channel
+(`channel/ha.py`); nothing is edited by hand.
 
-## 1. Four helpers (Settings → Devices & services → Helpers → Create helper → Date and/or time)
-| Name | Entity id (must match Channel → Settings → Home Assistant) | Has |
-|---|---|---|
-| Haha film power-on | `input_datetime.hahakids_film_on` | time only |
-| Haha evening power-on | `input_datetime.hahakids_evening_on` | time only |
-| Haha noon power-on | `input_datetime.hahakids_noon_on` | time only |
-| Haha one-off power-on | `input_datetime.hahakids_oneoff_on` | date and time |
+- **Switch-on:** one automation per distinct time, `lead` minutes (5) before each job: the 04:00 film, the posts, weekend noon, other
+  channels' posts and timed films, and posts rescheduled from the dashboard.
+- **Switch-off:** one webhook per job; HA cuts the plug 1 minute after the call. The URLs are root-only files in `/root/temp/` (the morning
+  film's is in `pc-agent-notify-home-assistant.md`). A URL never changes while its file exists.
+- **When it updates:** Apply in a Schedule tab, rescheduling a post, archiving a channel, or "Refresh on Home Assistant" (Schedule tab,
+  which also lists the times and URLs). `python -m channel ha-sync` does the same.
+- **What is replaced:** every automation with an id `pc_plug_*` except `pc_plug_on_now`. Others are left alone. A backup
+  `automations.yaml.bak-sync-*` is kept, a rejected config is rolled back, and HA is restarted (or reloaded, with a saved token).
+- **Power-off safety:** a job waits (`python -m channel power-wait`) while another job runs or is due within 30 minutes.
 
-Give them today's values: film 03:55, evening 19:25, noon 12:30 (the Channel tab sets them as "job time minus the lead", 5 minutes by default).
-
-## 2. Change the existing power-on automations
-For each of the three automations that switch the PC's plug on (03:55, about 19:25, weekends about 12:30), replace the fixed trigger time with:
-```yaml
-trigger:
-  - platform: time
-    at: input_datetime.hahakids_film_on        # evening: ..._evening_on ; weekend post: ..._noon_on
-```
-(Keep their weekday conditions: the Sat/Sun noon automation stays Sat/Sun; the Channel tab only decides how many films a day are made.)
-
-## 3. One new automation for rescheduled posts
-```yaml
-alias: Haha one-off power-on
-trigger:
-  - platform: time
-    at: input_datetime.hahakids_oneoff_on      # a date+time helper: fires once at that moment
-action:
-  - service: switch.turn_on                    # the same plug / action your other power-on automations use
-    target: { entity_id: switch.YOUR_PC_PLUG }
-```
-The job started by that boot ends like the weekend noon post: it uses the one-off webhook and switches the PC off again.
-
-## 4. A long-lived access token
-Profile (bottom left) → Security → Long-lived access tokens → Create token. Paste it in Channel → Settings → Home Assistant → "Access token"
-(it is stored root-only in `data/channel/secrets.json` and never shown again). Press "Test connection", then turn on
-"Keep Home Assistant's power-on times in step with the schedule".
-
-Until this is done leave the sync off: the Schedule tab still rewrites the timers, but it warns that the PC will not wake at the new times
-and asks you to tick "I changed Home Assistant myself".
+Settings (hahakidstamil → Settings → Home Assistant): the on/off switch, SSH login, config folder, container name, optional token.
+The dashboard needs key-based ssh to that login.

@@ -89,7 +89,7 @@ const chDate = (d) => new Date(d + "T00:00:00").toLocaleDateString(undefined, { 
 const chMB = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + " GB" : (b / 1e6).toFixed(0) + " MB");
 const chLeft = (s) => { if (s == null) return ""; if (s < 0) return "due now"; const m = Math.round(s / 60); return m < 90 ? `in ${m} min` : m < 2880 ? `in ${(m / 60).toFixed(1)} h` : `in ${Math.round(m / 1440)} days`; };
 
-const CH_OTHER_TABS = [["overview", "Overview"], ["films", "Films"], ["schedule", "Schedule"], ["posting", "Posting"], ["analytics", "Analytics"], ["settings", "Settings"]];
+const CH_OTHER_TABS = [["overview", "Overview"], ["films", "Films"], ["schedule", "Schedule"], ["posting", "Posting"], ["analytics", "Analytics"], ["cleanup", "Cleanup"], ["settings", "Settings"]];
 async function channelPage(main, a, b) {
   const known = CH_TABS.concat(CH_OTHER_TABS).some(([k]) => k === a), id = a && !known ? a : CH.main;      // an old "#/channel/posting" is the first channel
   if (CH.id && CH.id !== id) { location.reload(); return; }
@@ -165,7 +165,7 @@ async function chFilms(body) {
   function later(f) {
     const d = new Date(Date.now() + 86400e3); d.setMinutes(0, 0, 0);
     const inp = h("input", { type: "datetime-local", value: new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) });
-    modal("Post later", h("div", { class: "col" }, h("p", { class: "muted" }, `“${f.title}” is published at this time. The PC must be on then: this channel does not switch it on.`), inp),
+    modal("Post later", h("div", { class: "col" }, h("p", { class: "muted" }, `“${f.title}” is published at this time. Home Assistant switches the PC on for it.`), inp),
       [["Schedule", async () => { const r = await act(() => CAPI.post("/api/channel/films/post", { entry: f.entry, at: inp.value.replace("T", " ") }), "Scheduled"); await load(); return r ? undefined : false; }, "primary"]]);
   }
   function edit(f) {
@@ -180,13 +180,14 @@ async function chFilms(body) {
   function draw() {
     list.innerHTML = ""; add.innerHTML = "";
     if (!ready()) list.append(h("div", { class: "notice warn" }, "No account is linked yet, so nothing can be posted. ", h("a", { href: chTab("settings") }, "Add the Instagram or YouTube link")));
+    if (F.today_posts === 2) list.append(h("div", { class: "notice" }, "Today has two posts."));
     const order = F.films.filter((f) => f.state === "waiting").map((f) => f.entry);
     const grid = h("div", { class: "ch-queue" });
     for (const f of F.films) {
       const i = order.indexOf(f.entry), waiting = f.state === "waiting", held = f.state === "held", p = f.posted || {};
       const links = [["Instagram", p.ig], ["YouTube", p.yt]].filter(([, u]) => u);
       const move = async (dir) => { const n = [...order]; [n[i], n[i + dir]] = [n[i + dir], n[i]]; await act(() => CAPI.put("/api/channel/schedule/order", { order: n })); await load(); };
-      const today = F.today_film ? "Today already has a film" : "";
+      const today = F.today_slot ? "" : F.today_posts === 2 ? "Today already has its two films" : "Today already has a film";
       const post = chBtn("Post now…", () => postNow(f), "sm primary");
       const why = !ready() ? "No account is linked" : today;
       grid.append(h("div", { class: "card ch-q" }, h("div", { class: "row between" }, h("b", { class: "ch-slug" }, f.title), waiting ? h("span", { class: "badge acc" }, `waiting · ${i + 1}`) : held ? h("span", { class: "badge warn" }, "on hold") : f.post_state ? chBadge(f.post_state === "done" ? "done" : f.post_state, f.post_state === "done" ? "posted" : f.post_state === "pending" ? "planned" : undefined) : h("span", { class: "badge" }, f.state)),
@@ -207,6 +208,22 @@ async function chFilms(body) {
   await load();
 }
 
+// What Home Assistant holds for the PC plug: rebuilt from every channel's schedule on Apply, a reschedule, or Refresh.
+function chHaCard() {
+  const box = h("div", { class: "card" }), list = h("div", {}), state = h("div", { class: "small muted" });
+  const DAY = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+  const show = (jobs) => list.replaceChildren(...[...jobs].sort((a, b) => (a.date + a.on).localeCompare(b.date + b.on)).map((j) => h("div", { class: "ch-allnote small", style: { marginTop: "8px" } },
+    h("div", {}, h("b", {}, `On ${j.on}`), ` · ${j.label} at ${j.time} · ${j.date || (j.days.length === 7 ? "every day" : j.days.map((d) => DAY[d]).join(", "))}`),
+    h("div", { class: "mono muted", style: { wordBreak: "break-all" } }, "Switch-off: ", j.webhook || "made at the next refresh"))));
+  const load = async () => { const r = await CAPI.get("/api/channel/ha/schedule"); show(r.jobs); state.textContent = r.enabled ? `Kept up to date on ${r.host}.` : "Sync is OFF (hahakidstamil → Settings → Home Assistant): the PC will not wake at new times."; };
+  box.append(h("h2", {}, "Home Assistant: PC switch-on and switch-off"), state, list,
+    h("div", { class: "row", style: { marginTop: "10px" } }, chBtn("Refresh on Home Assistant", async () => { const r = await act(() => CAPI.post("/api/channel/ha/refresh")); if (!r) return; toast(r.skipped || r.detail, r.ok ? "ok" : "err"); await load(); }, "primary")));
+  box.reload = load;
+  load().catch((e) => (state.textContent = e.message));
+  return box;
+}
+const chHaSays = (x) => { if (x) toast(x.ok ? `Home Assistant: ${x.detail}` : `Home Assistant was NOT updated: ${x.error || x.skipped}`, x.ok ? "ok" : "err"); };
+
 // Every channel's film and post times; two jobs at the same time run one after the other (film lock, browser lock).
 function chAllChannels(rows) {
   return h("div", { class: "card" }, h("h2", {}, "All channels"),
@@ -223,8 +240,10 @@ async function chOtherSchedule(body) {
   const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
   const mainFilm = (ALL.find((r) => r.main) || { film: { time: "04:00" } }).film.time;
   v.schedule.post_days = v.schedule.post_days || [];
-  const card = h("div", { class: "card" }), out = h("div", {});
-  body.append(card, out, chAllChannels(ALL));
+  const perDay = (k) => (!v.schedule.post_days.includes(k) ? 0 : v.schedule.films_per_day[k] === 2 ? 2 : 1);
+  const setPerDay = (k, n) => { v.schedule.post_days = [...v.schedule.post_days.filter((d) => d !== k), ...(n ? [k] : [])]; v.schedule.films_per_day[k] = n === 2 ? 2 : 1; draw(); };
+  const card = h("div", { class: "card" }), out = h("div", {}), haCard = chHaCard(), allCard = h("div", {}, chAllChannels(ALL));
+  body.append(card, out, haCard, allCard);
   const days = (list, set) => h("div", { class: "ch-days" }, DAYS.map(([k, l]) => h("div", { class: "col ch-daypick" }, h("b", {}, l),
     segmented([["off", "Off"], ["on", "On"]], list().includes(k) ? "on" : "off", (x) => set(x === "on" ? [...list().filter((d) => d !== k), k] : list().filter((d) => d !== k))))));
   const presets = Object.keys(D.quality_presets || {});
@@ -234,13 +253,14 @@ async function chOtherSchedule(body) {
     card.append(h("h2", {}, "When things run"),
       h("div", { class: "ch-form" },
         h("div", { class: "ch-wide" }, field("Make a film", segmented([["off", "Off"], ["after_main", `After hahakidstamil's ${mainFilm} film`], ["time", "At a set time"]], m.when, (x) => { m.when = x; draw(); }),
-          m.when === "after_main" ? "Starts as soon as hahakidstamil's morning job has finished. On a Home Assistant boot the PC stays on until this film is made too." : m.when === "time" ? "The PC must be on at this time: this channel does not switch it on." : "Films are added by hand in Films.")),
+          m.when === "after_main" ? "Starts as soon as hahakidstamil's morning job has finished. On a Home Assistant boot the PC stays on until this film is made too." : m.when === "time" ? "Home Assistant switches the PC on for it." : "Films are added by hand in Films.")),
         m.when === "time" ? field("Film (render starts)", h("input", { type: "time", value: m.time, onchange: (e) => (m.time = e.target.value) })) : null,
-        field("Post at", h("input", { type: "time", value: v.schedule.evening_time, onchange: (e) => (v.schedule.evening_time = e.target.value) }), "The PC must be on at this time. If another channel is posting, this one waits for it.")),
+        field("Post at", h("input", { type: "time", value: v.schedule.evening_time, onchange: (e) => (v.schedule.evening_time = e.target.value) }), "Home Assistant switches the PC on for it. If another channel is posting, this one waits for it."),
+        DAYS.some(([k]) => perDay(k) === 2) ? field("Second post (days with two posts)", h("input", { type: "time", value: v.schedule.noon_time, onchange: (e) => (v.schedule.noon_time = e.target.value) })) : null),
       on ? [h("h3", {}, "Make a film on"), days(() => m.days, (x) => (m.days = x))] : null,
-      h("h3", {}, "Post on"), days(() => v.schedule.post_days, (x) => (v.schedule.post_days = x)),
-      h("p", { class: "muted small" }, "On a posting day the next waiting film in Films is posted. With no day chosen, nothing is posted until you press Post now."),
-      h("h3", {}, "Post to"), h("div", { class: "row" }, [["instagram", "Instagram"], ["youtube", "YouTube"]].map(([p, l]) => chk(l, v.platforms[p], (x) => (v.platforms[p] = x)))),
+      h("h3", {}, "Posts per day"), h("div", { class: "ch-days" }, DAYS.map(([k, l]) => h("div", { class: "col ch-daypick" }, h("b", {}, l), segmented([[0, "Off"], [1, "1"], [2, "2"]], perDay(k), (x) => setPerDay(k, Number(x)))))),
+      h("p", { class: "muted small" }, "Each post takes the next waiting film in Films. On a day with two posts, film making makes two films. With every day off, nothing is posted until you press Post now."),
+      h("h3", {}, "Post to"), h("div", { class: "row" }, Object.entries(CH_PLAT).map(([p, l]) => chk(l, v.platforms[p], (x) => (v.platforms[p] = x)))),
       on ? whatCard() : null,
       h("div", { class: "row", style: { marginTop: "12px" } }, chBtn("Preview changes", preview, "primary")));
   }
@@ -261,16 +281,16 @@ async function chOtherSchedule(body) {
         chk("New films wait on hold in Films until I release them", m.hold, (x) => (m.hold = x)))];
   }
   async function preview() {
-    if (!(await act(() => CAPI.put("/api/channel/settings", { schedule: { post_days: v.schedule.post_days, evening_time: v.schedule.evening_time }, making: v.making, platforms: v.platforms })))) return;
+    if (!(await act(() => CAPI.put("/api/channel/settings", { schedule: { post_days: v.schedule.post_days, films_per_day: v.schedule.films_per_day, evening_time: v.schedule.evening_time, noon_time: v.schedule.noon_time }, making: v.making, platforms: v.platforms })))) return;
     const r = await CAPI.post("/api/channel/timers/preview", {});
     out.innerHTML = "";
     out.append(h("div", { class: "card" }, h("h2", {}, "What will change"), r.diff.length ? r.diff.map((d) => h("div", {}, h("b", {}, d.unit), h("pre", { class: "ch-log mono" }, d.diff))) : h("p", { class: "muted" }, "The timers already match these settings."),
       h("p", { class: "muted" }, "The settings are saved. Apply switches the timers on or off to match them."),
       h("div", { class: "row" }, chBtn("Apply", async () => {
         const pd = v.schedule.post_days;
-        if (pd.length && !(await confirmBox("Post by itself on these days?", `From now on the next waiting film is published at ${v.schedule.evening_time} on: ${DAYS.filter(([k]) => pd.includes(k)).map(([, l]) => l).join(", ")}.`, "Apply"))) return;
-        const a = await act(() => CAPI.post("/api/channel/timers/apply", {}), "Applied"); if (a) out.append(h("pre", { class: "ch-log mono" }, JSON.stringify(a, null, 1)));
-        const all = await API.get("/api/channels/schedule"); body.lastChild.replaceWith(chAllChannels(all)); }, "primary"))));
+        if (pd.length && !(await confirmBox("Post by itself on these days?", `From now on the next waiting film is published at ${v.schedule.evening_time} on: ${DAYS.filter(([k]) => pd.includes(k)).map(([, l]) => l).join(", ")}.${DAYS.some(([k]) => perDay(k) === 2) ? ` A second one at ${v.schedule.noon_time} on: ${DAYS.filter(([k]) => perDay(k) === 2).map(([, l]) => l).join(", ")}.` : ""}`, "Apply"))) return;
+        const a = await act(() => CAPI.post("/api/channel/timers/apply", {}), "Applied"); if (a) chHaSays(a.ha);
+        allCard.replaceChildren(chAllChannels(await API.get("/api/channels/schedule"))); await haCard.reload(); }, "primary"))));
   }
   draw();
 }
@@ -283,8 +303,10 @@ async function chOtherSettings(body) {
   const info = h("div", { class: "ch-wide" });
   card("Accounts", "Paste the links of this channel's own accounts. A platform without a link is skipped.", [
     field("Instagram link", txt(v.accounts.instagram.link, (x) => (v.accounts.instagram.link = x), { placeholder: "https://www.instagram.com/…" })),
-    field("YouTube link", txt(v.accounts.youtube.link, (x) => (v.accounts.youtube.link = x), { placeholder: "https://www.youtube.com/@…" })), info],
-    () => ({ accounts: { instagram: { link: v.accounts.instagram.link }, youtube: { link: v.accounts.youtube.link } } }), () => render());
+    field("YouTube link", txt(v.accounts.youtube.link, (x) => (v.accounts.youtube.link = x), { placeholder: "https://www.youtube.com/@…" })),
+    field("Pinterest username (switch Pinterest on in Schedule → Post to)", txt(v.accounts.pinterest.profile, (x) => (v.accounts.pinterest.profile = x.trim().replace(/^@/, "")))),
+    field("Pinterest board (its exact name)", txt(v.accounts.pinterest.board, (x) => (v.accounts.pinterest.board = x))), info],
+    () => ({ accounts: { instagram: { link: v.accounts.instagram.link }, youtube: { link: v.accounts.youtube.link }, pinterest: { profile: v.accounts.pinterest.profile, board: v.accounts.pinterest.board } } }), () => render());
   info.append(h("div", { class: "notice" }, h("div", {}, h("b", {}, "Log in once. "), "In the posting browser, add this channel's accounts next to the ones that are there: Instagram → Log into an existing account; Google → Add another account. Don't log the others out. Then check the accounts."),
     h("div", { class: "row", style: { marginTop: "8px" } }, h("a", { href: R.novnc || "http://192.168.0.207:6080", target: "_blank", rel: "noopener" }, h("button", { class: "sm" }, "Open the posting browser")), h("a", { href: chTab("posting") }, h("button", { class: "sm" }, "Check the accounts")))));
   card("What this channel is", "The AI helpers (self-heal, ideas) read this, so they know who the films are for.", [
@@ -347,7 +369,7 @@ function chLivePicture(onState) {
 // ============================================================================================ live run: steps, headline, log, heal, browser picture
 const CH_STEP_ICON = { done: "✓", running: "●", failed: "✕", skipped: "–", pending: "○" };
 const chAgo = (s) => (s == null ? "" : s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
-const chRunName = (r) => (!chIsMain() ? (r.slot === "make" ? "Film" : "Post") : { film: "Film 1", film2: "Film 2", noon: "12:35 post", evening: "19:30 post" }[r.slot] || r.slot);
+const chRunName = (r) => (!chIsMain() ? ({ make: "Film", noon: "Second post" }[r.slot] || "Post") : { film: "Film 1", film2: "Film 2", noon: "12:35 post", evening: "19:30 post" }[r.slot] || r.slot);
 
 function chRunCard(r, opts = {}) {
   const fin = ["done", "failed", "stopped"].includes(r.state);
@@ -429,7 +451,7 @@ async function chOverview(body) {
   const liveBox = chLiveBox(liveHost, { quiet: false });
   let o = null, logJob = null, logOffset = 0, logText = "";
   const logPre = h("pre", { class: "ch-log mono", tabindex: 0 });
-  const JOBS = chIsMain() ? [["film", "Film 1 (04:00)", "film"], ["film2", "Film 2 (weekend)", null], ["noon", "Post 12:35 (weekend)", "noon"], ["evening", "Post 19:30", "evening"]] : [["make", "Today's film", "make"], ["evening", "Today's post", "evening"]];
+  const JOBS = chIsMain() ? [["film", "Film 1 (04:00)", "film"], ["film2", "Film 2 (weekend)", null], ["noon", "Post 12:35 (weekend)", "noon"], ["evening", "Post 19:30", "evening"]] : [["make", "Today's film", "make"], ["evening", "Today's post", "evening"], ["noon", "Today's second post", "noon"]];
   const unit = (u) => u.replace(/^hahakids-|^mmchan-/, "").replace(".timer", ""), more = () => (chIsMain() ? [chTab("stories"), "Write stories…"] : [chTab("films"), "Films…"]);
 
   function draw() {
@@ -472,9 +494,9 @@ async function chOverview(body) {
     logCard.append(h("div", { class: "card" }, h("div", { class: "row between" }, h("b", {}, logJob ? `Log: ${logJob}` : "Log"), h("span", { class: "small muted" }, logJob ? "updates while the page is open" : "tap Log on a job")), logPre));
     timers.innerHTML = "";
     timers.append(h("div", { class: "card" }, h("b", {}, "Timers"), h("div", { class: "ch-timers" }, o.timers.filter((t) => t.next).map((t) => h("div", { class: "row between small" }, h("span", {}, unit(t.unit)), h("span", { class: "muted" }, `${t.next} · ${chLeft(t.left_s)}`)))),
-      h("div", { class: "small muted" }, `Disk free ${o.disk.free_gb} GB of ${o.disk.total_gb} GB`, chIsMain() && o.disk.free_gb < 60 ? h("a", { href: chTab("cleanup"), style: { marginLeft: "8px" } }, "free some space…") : null)));
+      h("div", { class: "small muted" }, `Disk free ${o.disk.free_gb} GB of ${o.disk.total_gb} GB`, o.disk.free_gb < 60 ? h("a", { href: chTab("cleanup"), style: { marginLeft: "8px" } }, "free some space…") : null)));
     stories.innerHTML = "";
-    stories.append(chStoryTable(o.stories));
+    stories.append(chStoryTable(o.stories, Object.entries(o.channel.platforms).filter(([p, s]) => s === "on" && p !== "pinterest").map(([p]) => ({ instagram: "ig", youtube: "yt" })[p])));
   }
   const progBox = h("div", {});
   function showProgress(r, running) {
@@ -506,16 +528,16 @@ function chPlay(slug, title, clip = 0) {
   modal(title || slug, h("div", { class: "col ch-player" }, v, err), [], true);
 }
 
-function chStoryTable(rows) {
+function chStoryTable(rows, need = ["ig", "yt"]) {          // need: the platforms this channel posts to
   if (!rows.length) return h("div", { class: "empty" }, "No films yet.");
   const t = h("table", { class: "ch-table" }, h("thead", {}, h("tr", {}, ["Date", "Film", "State", "Length", "Check", "Instagram", "YouTube", "Pinterest"].map((x) => h("th", {}, x)))));
   const tb = h("tbody", {});
   for (const r of rows) {
-    const p = r.posted || {}, recent = (Date.now() - new Date(r.date + "T00:00:00").getTime()) < 3 * 86400e3, failedPost = recent && r.status === "done" && !(p.ig && p.yt);
+    const p = r.posted || {}, recent = (Date.now() - new Date(r.date + "T00:00:00").getTime()) < 3 * 86400e3, failedPost = recent && r.status === "done" && need.some((k) => !p[k]);
     tb.append(h("tr", { class: failedPost ? "bad" : "" },
       h("td", { "data-label": "Date" }, chDate(r.date)), h("td", { "data-label": "Film", class: "ch-slug" }, h("b", {}, r.slug), r.status === "done" || r.film_mb ? h("button", { class: "sm ghost ch-play", "aria-label": `play ${r.slug}`, title: "play the film", onclick: () => chPlay(r.slug) }, "▶") : null, r.slot === "film2" ? h("span", { class: "badge info" }, "film 2") : null),
       h("td", { "data-label": "State" }, chBadge(r.status), r.clips ? h("small", { class: "muted" }, ` ${r.clips_done}/${r.clips} clips`) : null),
-      h("td", { "data-label": "Length" }, r.planned_s ? `${r.planned_s}s${r.film_mb ? ` · ${r.film_mb} MB` : ""}` : "–"),
+      h("td", { "data-label": "Length" }, r.planned_s ? `${r.planned_s}s${r.film_mb ? ` · ${r.film_mb} MB` : ""}` : r.film_mb ? `${r.film_mb} MB` : "–"),
       h("td", { "data-label": "Check", class: "small" }, (r.listen || r.review || "–").slice(0, 110)),
       h("td", { "data-label": "Instagram" }, chLink(p.ig, "Reel")), h("td", { "data-label": "YouTube" }, chLink(p.yt, "Short")), h("td", { "data-label": "Pinterest" }, chLink(p.pin, "Pin"))));
   }
@@ -600,24 +622,22 @@ async function chSchedule(body) {
   const s = R.settings, v = clone({ schedule: s.schedule, platforms: s.platforms });
   const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
   const time = (key, label) => field(label, h("input", { type: "time", value: v.schedule[key], onchange: (e) => (v.schedule[key] = e.target.value) }));
-  const ha = h("input", { type: "checkbox" });
-  const out = h("div", {});
+  const out = h("div", {}), haCard = chHaCard();
   body.append(h("div", { class: "card" }, h("h2", {}, "When things run"),
     h("div", { class: "ch-form" }, time("film_time", "Film (render starts)"), time("evening_time", "Post every day"), time("noon_time", "Second post (days with two films)"),
       field("PC power-on lead (minutes)", num(v.schedule.ha_lead_min, (x) => (v.schedule.ha_lead_min = x ?? 5), { min: 0, max: 30 }), "Home Assistant switches the PC on this long before a job")),
     h("h3", {}, "Films per day"), h("div", { class: "ch-days" }, DAYS.map(([k, l]) => h("div", { class: "col ch-daypick" }, h("b", {}, l), segmented([[1, "1"], [2, "2"]], v.schedule.films_per_day[k], (x) => (v.schedule.films_per_day[k] = Number(x)))))),
     h("p", { class: "muted small" }, "Two films on a day: the second one is made right after the first and posted at the second post time."),
     h("h3", {}, "Post to"), h("div", { class: "row" }, ["instagram", "youtube", "pinterest"].map((p) => chk(p[0].toUpperCase() + p.slice(1), v.platforms[p], (x) => (v.platforms[p] = x)))),
-    h("div", { class: "row", style: { marginTop: "12px" } }, chBtn("Preview changes", preview, "primary"))), out);
+    h("div", { class: "row", style: { marginTop: "12px" } }, chBtn("Preview changes", preview, "primary"))), out, haCard);
   API.get("/api/channels/schedule").then((all) => { if (all.length > 1) body.append(chAllChannels(all)); }).catch(() => {});
   async function preview() {
     await act(() => CAPI.put("/api/channel/settings", { schedule: v.schedule, platforms: v.platforms }));
     const r = await CAPI.post("/api/channel/timers/preview", {});
     out.innerHTML = "";
     out.append(h("div", { class: "card" }, h("h2", {}, "What will change"), r.diff.length ? r.diff.map((d) => h("div", {}, h("b", {}, d.unit), h("pre", { class: "ch-log mono" }, d.diff))) : h("p", { class: "muted" }, "The timers already match these settings."),
-      h("p", { class: r.ha.enabled ? "muted" : "warn-text" }, r.ha.enabled ? "Home Assistant's power-on times will be updated too." : "Home Assistant sync is OFF: the PC will not wake at the new times by itself. Change the power-on times in Home Assistant, or turn the sync on in Settings → Home Assistant."),
-      h("label", { class: "chk" }, ha, "I changed Home Assistant myself"),
-      h("div", { class: "row" }, chBtn("Apply", async () => { if (!(await confirmBox("Apply the schedule?", "The systemd timers are rewritten now (backups are kept) and Home Assistant is told the new power-on times.", "Apply"))) return; const a = await act(() => CAPI.post("/api/channel/timers/apply", { ha_confirmed: ha.checked }), "Applied"); out.append(h("pre", { class: "ch-log mono" }, JSON.stringify(a, null, 1))); }, "primary", "Rewrites the three timers"))));
+      h("p", { class: r.ha.enabled ? "muted" : "warn-text" }, r.ha.enabled ? "Home Assistant's switch-on times are rebuilt to match." : "Home Assistant sync is OFF: the PC will not wake at the new times by itself (turn it on in Settings → Home Assistant)."),
+      h("div", { class: "row" }, chBtn("Apply", async () => { if (!(await confirmBox("Apply the schedule?", "The systemd timers are rewritten now (backups are kept) and Home Assistant is updated.", "Apply"))) return; const a = await act(() => CAPI.post("/api/channel/timers/apply", {}), "Applied"); if (!a) return; chHaSays(a.ha); await haCard.reload(); }, "primary", "Rewrites the timers"))));
   }
 }
 
@@ -627,7 +647,7 @@ async function chPosting(body) {
   const accBox = h("div", {}), screenBox = h("div", {}), runs = h("div", {});
   const liveHost = h("div", {}); let liveBox = null;
   body.append(liveHost, h("h2", {}, "Accounts"), accBox, h("h2", {}, "Live view of the posting browser"), screenBox, h("h2", {}, "Recent posts"), runs);
-  const postName = (slot) => (!chIsMain() ? "post" : slot === "evening" ? "19:30 post" : "12:35 post");
+  const postName = (slot) => (!chIsMain() ? (slot === "noon" ? "second post" : "post") : slot === "evening" ? "19:30 post" : "12:35 post");
   const PL = [["instagram", "Instagram", [["handle", "Profile (handle)"], ["profile_url", "Profile URL"]]], ["youtube", "YouTube", [["channel_name", "Channel name"], ["handle", "Handle"], ["channel_id", "Channel id"], ["playlist", "Playlist"]]], ["pinterest", "Pinterest", [["profile", "Profile"], ["board", "Board"]]]];
 
   function accounts() {
@@ -738,8 +758,8 @@ async function chCleanup(body) {
     const setPicked = (list, on) => { list.forEach((p) => (on ? picked.add(p) : picked.delete(p))); sync(); };
     const cb = (list, extra = {}) => { const el = h("input", { type: "checkbox", onchange: () => setPicked(list, el.checked), ...extra }); boxes.push({ el, paths: list }); return el; };
     const allPaths = everything.map((x) => x.path);
-    box.append(h("div", { class: "card" }, h("div", { class: "row between" }, h("span", {}, `Disk free: ${C.disk.free_gb} GB of ${C.disk.total_gb} GB`), chBtn("Scan now", async () => { const j = await CAPI.post("/api/channel/cleanup/scan"); await chWatch(j, "Scanning (reads the film checksums on the storage box)", async () => { C = await CAPI.get("/api/channel/cleanup"); draw(); }); }, "primary")),
-      h("p", { class: "muted small" }, "Only films that are posted on every platform and copied to the storage box (checksum verified) are offered. The videos on YouTube and Instagram are never touched. Last scan: ", sc.when || "never")));
+    box.append(h("div", { class: "card" }, h("div", { class: "row between" }, h("span", {}, `Disk free: ${C.disk.free_gb} GB of ${C.disk.total_gb} GB`), chBtn("Scan now", async () => { const j = await CAPI.post("/api/channel/cleanup/scan"); await chWatch(j, "Scanning (compares the film checksums)", async () => { C = await CAPI.get("/api/channel/cleanup"); draw(); }); }, "primary")),
+      h("p", { class: "muted small" }, chIsMain() ? "Only films that are posted on every platform and copied to the storage box (checksum verified) are offered. The videos on YouTube and Instagram are never touched. Last scan: " : "Only this channel's films that are posted on every platform it posts to, and still exist in their movie-maker project (checksum verified), are offered. The posted videos and the projects are never touched. Last scan: ", sc.when || "never")));
     if (!films.length && !extras.length) return;
     if (everything.length) {
       const master = cb(allPaths, { "aria-label": "select all files" });
@@ -912,12 +932,11 @@ async function chSettings(body) {
     () => ({ heal: v.heal, accounts: { preflight: v.accounts.preflight }, analytics: v.analytics })));
 
   // ---- Home Assistant
-  const tok = h("input", { type: "password", placeholder: sec.ha_token ? "token is set (type to replace)" : "long-lived access token", autocomplete: "off" }), haRes = h("span", { class: "small" });
+  const tok = h("input", { type: "password", placeholder: sec.ha_token ? "token is set (type to replace)" : "optional", autocomplete: "off" }), haRes = h("span", { class: "small" });
   body.append(section("Home Assistant", "switches the PC on at the right times", () => h("div", { class: "ch-form" },
-    chk("Keep Home Assistant's power-on times in step with the schedule", v.ha.enabled, (x) => (v.ha.enabled = x)), field("URL", txt(v.ha.url, (x) => (v.ha.url = x))),
-    ...["film", "evening", "noon", "oneoff"].map((k) => field(`Helper for ${k}`, txt(v.ha.helpers[k], (x) => (v.ha.helpers[k] = x)))),
-    field("Access token (never shown again)", h("div", { class: "row" }, tok, chBtn("Save token", async () => { if (!tok.value) return; await act(() => CAPI.put("/api/channel/secrets", { ha_token: tok.value }), "Token saved"); tok.value = ""; }, "sm"))),
-    h("div", { class: "row" }, chBtn("Test connection", async () => { haRes.textContent = "…"; try { const r = await CAPI.post("/api/channel/ha/test"); haRes.textContent = `✓ ${r.detail}`; haRes.className = "small"; } catch (e) { haRes.textContent = `✕ ${e.message}`; haRes.className = "small warn-text"; } }, "sm"), haRes),
-    h("details", {}, h("summary", { class: "small" }, "One-time setup in Home Assistant"), h("pre", { class: "ch-log mono" }, R.ha_guide || "(guide missing)"), chBtn("Copy", async () => { await navigator.clipboard.writeText(R.ha_guide); toast("Copied", "ok"); }, "sm"))),
+    chk("Keep Home Assistant's PC plug automations in step with the schedules", v.ha.enabled, (x) => (v.ha.enabled = x)), field("URL", txt(v.ha.url, (x) => (v.ha.url = x))),
+    ...[["host", "SSH login"], ["config_dir", "Config folder there"], ["container", "Docker container"]].map(([k, l]) => field(l, txt(v.ha[k], (x) => (v.ha[k] = x)))),
+    field("Access token (only so HA can reload without a restart)", h("div", { class: "row" }, tok, chBtn("Save token", async () => { if (!tok.value) return; await act(() => CAPI.put("/api/channel/secrets", { ha_token: tok.value }), "Token saved"); tok.value = ""; }, "sm"))),
+    h("div", { class: "row" }, chBtn("Test connection", async () => { haRes.textContent = "…"; try { const r = await CAPI.post("/api/channel/ha/test"); haRes.textContent = `✓ ${r.detail}`; haRes.className = "small"; } catch (e) { haRes.textContent = `✕ ${e.message}`; haRes.className = "small warn-text"; } }, "sm"), haRes)),
     () => ({ ha: v.ha })));
 }

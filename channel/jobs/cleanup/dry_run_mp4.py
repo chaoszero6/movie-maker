@@ -20,6 +20,7 @@ Exit code 0 always, unless the checks could not run at all (2).
 """
 import argparse
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -29,7 +30,7 @@ from pathlib import Path
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))   # repo root, for `channel`
-from channel import paths as CH
+from channel import paths as CH, registry, settings
 ROOT = CH.DATA   # stories/ and the posted logs live under data/channel
 HOST = "root@192.168.0.245"
 REMOTE_BASE = "/storage/ChaosWares2/Videos/tamil-stories"
@@ -62,8 +63,31 @@ def tokens_by_log():
     return out
 
 
+def every_slug():
+    """Film names of all channels: the browser workspace is shared, so 'sunset' must never take 'sunset-2' of another channel."""
+    out = set()
+    for c in registry.channels(archived=True):
+        d = registry.folder(c["id"]) / "stories"
+        if d.is_dir():
+            out |= {p.name for p in d.iterdir() if p.is_dir()}
+    return out
+
+
+def project_copy(slug):
+    """Another channel's backup: the movie-maker project its film was copied from. None when that film is gone."""
+    for f in CH.QUEUE.glob("*/mm.json") if CH.QUEUE.is_dir() else []:
+        if f.parent.name.split("-", 1)[-1] == slug:
+            try:
+                mm = json.loads(f.read_text(encoding="utf-8"))
+                film = CH.REPO / "projects" / Path(mm["project"]).name / Path(mm["film"]).name
+            except (OSError, ValueError, KeyError, TypeError):
+                return None
+            return film if film.is_file() else None
+    return None
+
+
 def running_jobs():
-    r = subprocess.run(["pgrep", "-fa", "run_daily|render_batch|render_movie|post_evening|post_ig"],
+    r = subprocess.run(["pgrep", "-fa", "run_daily|render_batch|render_movie|post_evening|post_ig|channel make-film"],
                        capture_output=True, text=True)
     me = str(os.getpid())
     lines = []
@@ -107,7 +131,7 @@ def film_files(slug, all_slugs):
     'puyal-kuruvi-full' files)."""
     files = [p for p in (ROOT / "stories" / slug).rglob("*.mp4")] if (ROOT / "stories" / slug).is_dir() else []
     pat = re.compile(rf"^{re.escape(slug)}([-_.].*)?\.mp4$")
-    longer = [s for s in all_slugs if s != slug and s.startswith(slug + "-")]
+    longer = [s for s in set(all_slugs) | every_slug() if s != slug and s.startswith(slug + "-")]
     extra = []
     roots = [CH.DATA / "archive", CH.DATA / "daily", CH.DATA / "instagram", CH.DATA / "youtube", CH.DATA / "pinterest"] + ([WORKSPACE] if WORKSPACE.is_dir() else [])
     for base in roots:
@@ -146,14 +170,19 @@ def main():
     slugs = [s for s in all_slugs if not a.slug or s in a.slug]
     logs = tokens_by_log()
     busy = running_jobs()
-    remote = None if a.no_remote else remote_hashes()
+    main_channel = CH.is_main()
+    remote = None if a.no_remote or not main_channel else remote_hashes()
+    # hahakidstamil: all three platforms; another channel: the ones it posts to (none switched on = nothing is eligible)
+    need = list(LOGS) if main_channel else [n for n in LOGS if settings.platform_state(n) == "on"]
 
     print(f"dry run, nothing is deleted. repo {ROOT}   {time.strftime('%F %T')}   whoami={os.environ.get('USER', '?')}")
     if busy:
         print("JOBS RUNNING (nothing is eligible while these run):")
         for ln in busy:
             print("   ", ln[:150])
-    if remote is None:
+    if not main_channel:
+        print(f"backup check: each film against its movie-maker project; must be posted on: {', '.join(need) or '(no platform is on)'}")
+    elif remote is None:
         print("245 NOT CHECKED (no ssh key or host down): every film below is UNVERIFIED, none is eligible. Run as root.")
     else:
         print(f"245 reachable: {len(remote)} film.mp4 hashes read")
@@ -170,7 +199,9 @@ def main():
         why = []
         if slug in PROTECTED:
             why.append("PROTECTED: " + PROTECTED[slug])
-        missing = [n for n in LOGS if n not in a.waive and slug not in logs[n]]
+        missing = [n for n in need if n not in a.waive and slug not in logs[n]]
+        if not need:
+            why.append("no platform is switched on")
         if missing:
             why.append("not logged on " + "/".join(missing))
         if not film.is_file():
@@ -179,7 +210,13 @@ def main():
             age = (time.time() - film.stat().st_mtime) / 86400
             if age < a.min_age_days:
                 why.append(f"film.mp4 only {age:.1f} days old")
-            if remote is None:
+            if not main_channel:
+                src = project_copy(slug)
+                if src is None:
+                    why.append("the movie-maker project's film is gone: this is the only copy")
+                elif sha256(film) != sha256(src):
+                    why.append("the project's film differs: this is the only copy of the posted one")
+            elif remote is None:
                 why.append("UNVERIFIED on 245")
             elif slug not in remote:
                 why.append("no <slug>.mp4 on 245")

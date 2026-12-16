@@ -67,9 +67,8 @@ DEFAULTS: dict[str, Any] = {
     "llm_manager": {"base_url": "http://127.0.0.1:8600/v1", "vision": True, "timeout_s": 1800},
     "heal": {"enabled": True, "max_attempts": 3},
     "analytics": {"auto_sync": False, "judge_after_h": 60},      # auto_sync: read the numbers after the morning film (a read-only browser task)
-    "ha": {"enabled": False, "url": "http://192.168.0.245:8123",
-           "helpers": {"film": "input_datetime.hahakids_film_on", "evening": "input_datetime.hahakids_evening_on",
-                       "noon": "input_datetime.hahakids_noon_on", "oneoff": "input_datetime.hahakids_oneoff_on"}},
+    "ha": {"enabled": False, "url": "http://192.168.0.245:8123",       # channel/ha.py: the PC plug automations follow the schedules
+           "host": "root@192.168.0.245", "config_dir": "/root/smart-home/config", "container": "homeassistant"},
     "posting": {"name": "Haha Kids Tamil", "made_for_kids": True, "language": "Tamil", "seo": True,
                 "ig_tags": ["#hahakidstamil", "#shorts"],             # always in the Instagram caption, first
                 "ig_share_line": "உங்க குட்டிக்கு அப்புறம் காட்ட Save பண்ணுங்க, மத்த அம்மா அப்பாக்களுக்கு Share பண்ணுங்க! 💛"},
@@ -96,7 +95,7 @@ DEFAULTS: dict[str, Any] = {
 NEUTRAL: dict[str, Any] = {
     "engine": {"default": "moviemaker"},
     "moviemaker": {"notes": ""},
-    "schedule": {"evening_time": "19:00", "films_per_day": {d: 1 for d in DAYS}, "post_days": []},      # post_days empty = posts only when asked
+    "schedule": {"evening_time": "19:00", "noon_time": "12:00", "films_per_day": {d: 1 for d in DAYS}, "post_days": []},      # post_days empty = posts only when asked
     "stories": {"auto_write_when_empty": False, "min_queue_warn": 1},
     "platforms": {"instagram": True, "youtube": True, "pinterest": False},
     "accounts": {
@@ -107,7 +106,7 @@ NEUTRAL: dict[str, Any] = {
     },
     "branding": {"logo": False, "title": "off"},
     "analytics": {"auto_sync": False},
-    "ha": {"enabled": False, "helpers": {"film": "", "evening": "", "noon": "", "oneoff": ""}},
+    "ha": {"enabled": False},
     "posting": {"name": "", "made_for_kids": False, "language": "English", "seo": False, "ig_tags": [], "ig_share_line": "", "yt_lines": ""},
     "about": {"film": "a short film", "channel": "a short-film channel", "text": ""},
 }

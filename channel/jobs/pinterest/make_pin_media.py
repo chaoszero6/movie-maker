@@ -13,6 +13,13 @@ import os, subprocess, sys, tempfile
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, features
 
 FONT = "/root/temp/movie-maker/channel/jobs/youtube/fonts/NotoSansTamil-Bold.ttf"
+# another channel than hahakidstamil (pin_prepare.py sets PIN_CHANNEL): English words and a font with Latin letters
+CHANNEL = os.environ.get("PIN_CHANNEL", "")
+if CHANNEL:
+    FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    CHANNEL = "".join(c for c in CHANNEL if ord(c) < 0x2500).strip()
+TEXT = ({"next": "What happens next?", "full": "Watch it on YouTube!", "button": "Watch on YouTube", "name": CHANNEL} if CHANNEL else
+        {"next": "அடுத்து என்ன ஆச்சு?", "full": "முழு கதை யூடியூப்ல!", "button": "யூடியூப்ல பாருங்க", "name": "ஹாஹா கிட்ஸ் தமிழ்"})
 assert features.check("raqm"), "Pillow needs libraqm to shape Tamil"
 RED, WHITE, YELLOW = (230, 33, 23), (255, 255, 255), (255, 225, 60)
 
@@ -49,7 +56,10 @@ def button(img, cx, cy, w, h, label):
     d.polygon([(tx, cy - tri / 2), (tx, cy + tri / 2), (tx + tri * 0.9, cy)], fill=WHITE)
     left = tx + tri * 0.9 + h * 0.3                 # text area: right of the play triangle
     right = cx + w // 2 - h * 0.35
-    f, _ = fit_lines(d, label, right - left, int(h * 0.42))
+    size = int(h * 0.42)
+    while size > 24 and d.textlength(label, font=font(size)) > right - left:       # one line: shrink until it fits
+        size -= 2
+    f = font(size)
     lw = d.textlength(label, font=f)
     d.text((left + (right - left - lw) / 2, cy), label, font=f, fill=WHITE, anchor="lm")
 
@@ -68,12 +78,12 @@ def end_card(frame_png, out_png):
     im = Image.open(frame_png).convert("RGB").resize((720, 1280))
     im = ImageEnhance.Brightness(im.filter(ImageFilter.GaussianBlur(6))).enhance(0.55)
     d = ImageDraw.Draw(im)
-    f2, l2 = fit_lines(d, "அடுத்து என்ன ஆச்சு?", 640, 60)
+    f2, l2 = fit_lines(d, TEXT["next"], 640, 60)
     y = shadow_text(im, l2, f2, 300, 720, WHITE)
-    f, lines = fit_lines(d, "முழு கதை யூடியூப்ல!", 660, 84)
+    f, lines = fit_lines(d, TEXT["full"], 660, 84)
     y = shadow_text(im, lines, f, y + 30, 720, YELLOW)
-    button(im, 360, y + 120, 620, 130, "யூடியூப்ல பாருங்க")
-    f3, l3 = fit_lines(d, "ஹாஹா கிட்ஸ் தமிழ்", 600, 46)
+    button(im, 360, y + 120, 620, 130, TEXT["button"])
+    f3, l3 = fit_lines(d, TEXT["name"], 600, 46)
     shadow_text(im, l3, f3, y + 230, 720, WHITE)
     im.save(out_png)
 
@@ -114,8 +124,8 @@ def card(thumb, out, title):
     f, lines = fit_lines(d, title, 920, 92)
     shadow_text(bg, lines, f, 90, 1000, YELLOW)
     y = 420 + fg.height + 60
-    button(bg, 500, y + 80, 780, 150, "யூடியூப்ல பாருங்க")
-    f3, l3 = fit_lines(d, "ஹாஹா கிட்ஸ் தமிழ்", 700, 52)
+    button(bg, 500, y + 80, 780, 150, TEXT["button"])
+    f3, l3 = fit_lines(d, TEXT["name"], 700, 52)
     shadow_text(bg, l3, f3, y + 190, 1000, WHITE)
     q = 90
     while True:

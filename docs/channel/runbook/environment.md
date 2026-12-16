@@ -23,6 +23,7 @@ No passwords, tokens, webhook URLs or e-mail addresses are written here; they ar
 - If the extension is signed out the owner signs in at the noVNC address; X control still works meanwhile.
 
 ## Home Assistant power flow
+The plug automations on 245 are written by the dashboard from the schedules (see `home-assistant.md`).
 Home Assistant switches the PC on at 03:55 (film job), about 19:25 (evening post) and 12:10-12:50 (weekend noon post), and cuts the plug 5 minutes after a webhook
 POST. A job that was started by such a boot (checked from the boot time: 03:50-04:30, 19:15-19:35, 12:10-12:50) sends the webhook and runs
 `/root/desktop/switch-off.sh`; a job on a PC that was already on does not. The webhook URLs are in `/root/temp/pc-*.url` and

@@ -209,17 +209,17 @@ def _lock(log):
     raise engines.EngineError(f"another channel's film kept the GPU for {LOCK_WAIT_H} hours")
 
 
-def _resume_today(jd: Path, log) -> tuple[str, dict | None]:
+def _resume_today(jd: Path, log, n: str = "") -> tuple[str, dict | None]:
     """(project id, idea) of today's project when an earlier run of today left it unfinished; it is resumed. ('', None) otherwise."""
-    pf = jd / "project_id"
+    pf = jd / f"project_id{n}"
     pid = pf.read_text(encoding="utf-8").strip() if pf.is_file() else ""
-    if not pid or (jd / "slug").is_file():                  # none yet, or its film is already in Films
+    if not pid or (jd / f"slug{n}").is_file():                  # none yet, or its film is already in Films
         return "", None
     try:
         p = engines._api("GET", f"/api/projects/{pid}")
     except engines.EngineError:
         return "", None
-    src = status._read_json(jd / "idea.json") or {"text": str(p.get("text") or ""), "title": "", "from_list": False}
+    src = status._read_json(jd / f"idea{n}.json") or {"text": str(p.get("text") or ""), "title": "", "from_list": False}
     st = (p.get("state") or {}).get("status", "")
     if st in ("error", "cancelled", "paused", "idle", "refused"):
         engines._api("POST", f"/api/projects/{pid}/resume", {})
@@ -227,6 +227,34 @@ def _resume_today(jd: Path, log) -> tuple[str, dict | None]:
     else:
         log(f"carrying on with today's project {pid} ({st or 'unknown state'})")
     return pid, src
+
+
+def _one_film(s: dict, jd: Path, day: str, n: str, log) -> str | None:
+    """Make one film and add it to Films; `n` = "" for the day's first, "2" for its second. None when there is nothing to make."""
+    fh = _lock(log)
+    try:
+        browser.note_holder("film")
+        pid, src = _resume_today(jd, log, n)          # a run again on the same day carries on with that day's project
+        if not pid:
+            src = pick(s, log)
+            if not src:
+                return None
+            path, body = payload(s, src)
+            pid = engines._api("POST", path, body)["id"]
+            (jd / f"project_id{n}").write_text(pid + "\n")
+            (jd / f"idea{n}.json").write_text(json.dumps(src, ensure_ascii=False), encoding="utf-8")
+            log(f"movie-maker project {pid} started ({'episode of ' + s['series'] if s['series'] else 'a single film'}): {src['text'][:120]}")
+        p = engines.wait_done(pid, log)
+    finally:
+        fh.close()
+    title = (p.get("title") or src["title"] or f"{registry.current()['name']} {day}")[:100]
+    added = films.add(pid, kit_for(s, title, src))
+    (jd / f"slug{n}").write_text(added["slug"] + "\n")
+    if s["making"]["hold"]:
+        schedule.set_hold(added["entry"], True)
+    if src["from_list"]:
+        _drop_idea(src["text"])
+    return f"{added['slug']}: “{title}” is in Films" + (", on hold until you release it" if s["making"]["hold"] else ", waiting for its post")
 
 
 def run(force: bool = False) -> int:
@@ -249,31 +277,19 @@ def run(force: bool = False) -> int:
         if s["making"]["when"] == "off" and not force:
             log("film making is off (Schedule); skipped")
             return 0
-        fh = _lock(log)
-        try:
-            browser.note_holder("film")
-            pid, src = _resume_today(jd, log)          # a run again on the same day carries on with that day's project
-            if not pid:
-                src = pick(s, log)
-                if not src:
-                    log("nothing to make: the list of films to make is empty; skipped")
-                    return 0
-                path, body = payload(s, src)
-                pid = engines._api("POST", path, body)["id"]
-                (jd / "project_id").write_text(pid + "\n")
-                (jd / "idea.json").write_text(json.dumps(src, ensure_ascii=False), encoding="utf-8")
-                log(f"movie-maker project {pid} started ({'episode of ' + s['series'] if s['series'] else 'a single film'}): {src['text'][:120]}")
-            p = engines.wait_done(pid, log)
-        finally:
-            fh.close()
-        title = (p.get("title") or src["title"] or f"{registry.current()['name']} {day}")[:100]
-        added = films.add(pid, kit_for(s, title, src))
-        (jd / "slug").write_text(added["slug"] + "\n")
-        if s["making"]["hold"]:
-            schedule.set_hold(added["entry"], True)
-        if src["from_list"]:
-            _drop_idea(src["text"])
-        log(f"DONE {added['slug']}: “{title}” is in Films" + (", on hold until you release it" if s["making"]["hold"] else ", waiting for its post"))
+        count = schedule.posts_on(day)                   # a day with two posts needs two films
+        made = []
+        for n in ("", "2")[:count]:
+            if count > 1 and (jd / f"slug{n}").is_file():      # made by an earlier run of today
+                continue
+            done = _one_film(settings.load(), jd, day, n, log)
+            if done is None:
+                break
+            made.append(done)
+        if not made:
+            log("nothing to make: the list of films to make is empty; skipped")
+            return 0
+        log("DONE " + "; ".join(made))
         return 0
     except (engines.EngineError, ValueError, OSError) as e:
         log(f"FAILED: {str(e)[:300]}")
@@ -334,6 +350,7 @@ def overview_all() -> list[dict]:
         with paths.use(None if c["main"] else registry.folder(c["id"])):
             s = settings.load()
             sc = s["schedule"]
+            second = [] if c["main"] else schedule.two_post_days()
             if c["main"]:
                 main_film = sc["film_time"]
                 two = [d for d in WD if sc["films_per_day"].get(d) == 2]
@@ -348,6 +365,8 @@ def overview_all() -> list[dict]:
                         {"kind": "time", "time": m["time"], "days": m["days"], "label": f"{m['time']} {_days_label(m['days'])}"})
                 pd = sc.get("post_days", [])
                 posts = [{"time": sc["evening_time"], "days": pd, "label": f"{sc['evening_time']} {_days_label(pd)}"}] if pd else []
+                if second:
+                    posts.append({"time": sc["noon_time"], "days": second, "label": f"{sc['noon_time']} on {_days_label(second)}"})
             rows.append({"id": c["id"], "name": c["name"], "main": c["main"], "film": film, "posts": posts, "notes": []})
     after = [r for r in rows if r["film"]["kind"] == "after_main"]
     for i, r in enumerate(after):

@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import paths, registry, settings
+from . import paths, registry, schedule, settings
 
 URL = re.compile(r"https?://[^\s)]+")
 DATE = re.compile(r"^\d{4}-\d\d-\d\d$")
@@ -147,7 +147,7 @@ def day(date: str) -> dict:
         if (d / "film2").exists() else None,
         "evening": {"slug": slug(d / "slug"), **_job_state(d / "evening" / "status.log", d / "evening" / "started", "evening", paused.get("evening", False))},
         "noon": {"slug": slug(d / "film2" / "slug"), **_job_state(d / "noon" / "status.log", d / "noon" / "started", "noon", paused.get("noon", False))}
-        if (d / "noon").exists() or (d / "film2").exists() else None,
+        if (d / "noon").exists() or (d / "film2").exists() or (not paths.is_main() and schedule.posts_on(date) == 2) else None,
         # the film job of a channel other than the main one (channel/making.py)
         "make": None if paths.is_main() else {"slug": slug(d / "make" / "slug"), **_job_state(d / "make" / "status.log", d / "make" / "started", "make", paused.get("make", False))},
     }
@@ -239,7 +239,7 @@ def timers() -> list[dict]:
         return []
     res = []
     for r in rows:
-        if not paths.is_main() and not re.match(r"(post|film|repost-\d{4})", str(r.get("unit"))[len(unit_prefix()):]):
+        if not paths.is_main() and not re.match(r"(post|noon|film|repost-\d{4})", str(r.get("unit"))[len(unit_prefix()):]):
             continue                                         # a channel whose id starts with this one's
         nxt = r.get("next") or 0
         res.append({"unit": r.get("unit"), "activates": r.get("activates"),

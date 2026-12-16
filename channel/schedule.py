@@ -79,6 +79,17 @@ def predict(waiting: list[str], days: int = 21, start: str | None = None, sched:
     return out
 
 
+def two_post_days() -> list[str]:
+    """Another channel: the posting days that get two posts (the second one at schedule.noon_time)."""
+    fpd, days = settings.get("schedule.films_per_day", {}), settings.get("schedule.post_days", [])
+    return [d for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun") if d in days and fpd.get(d) == 2]
+
+
+def posts_on(day: str) -> int:
+    """Another channel: how many films that day may take (2 on a two-post day, else 1, also for a day posted by hand)."""
+    return 2 if dt.date.fromisoformat(day).strftime("%a").lower()[:3] in two_post_days() else 1
+
+
 # -- edits (each returns the new schedule) --------------------------------------------------------------------------
 def set_pin(date: str, slot: int, entry: str | None) -> dict:
     dt.date.fromisoformat(date)

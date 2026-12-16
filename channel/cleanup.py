@@ -92,7 +92,7 @@ def delete(selected: list[str], confirm: str) -> dict:
     after = shutil.disk_usage("/").free
     note = (f"- {time.strftime('%F %H:%M')} (dashboard cleanup, owner confirmed in the Channel tab): deleted {len(done)} files "
             f"({', '.join(slugs) or 'old encodes'}), freed {freed / 1e6:.0f} MB; free {before / 1e9:.1f} -> {after / 1e9:.1f} GB\n")
-    with open(paths.HANDOFF, "a", encoding="utf-8") as fh:
+    with open(paths.HANDOFF if paths.is_main() else paths.DATA / "notes.md", "a", encoding="utf-8") as fh:
         fh.write(note)
     gone_set = set(done) | set(gone)                        # keep the saved scan in step without another 20 s scan
     for f in fresh["films"]:

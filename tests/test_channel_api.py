@@ -5,6 +5,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from channel import paths, settings, status
+from channel import ha
+from channel import timers
 from server import channel_api
 from tests._chan import patch_paths
 
@@ -100,12 +102,11 @@ def test_background_job_is_reported_and_not_duplicated(env):
     assert c.get("/api/channel/jobs/none").status_code == 404
 
 
-def test_timer_apply_is_blocked_without_ha_unless_confirmed(env):
-    c, d, mp = env
-    mp.setattr(channel_api.timers, "apply", lambda: {"changed": ["x"]})
-    r = c.post("/api/channel/timers/apply", json={})
-    assert r.status_code == 409 and "Home Assistant" in r.text
-    assert c.post("/api/channel/timers/apply", json={"ha_confirmed": True}).json()["timers"] == {"changed": ["x"]}
+def test_timer_apply_updates_home_assistant_and_never_fails_on_it(env, monkeypatch):
+    c = env[0]
+    monkeypatch.setattr(timers, "apply", lambda: {"changed": ["x"]})
+    monkeypatch.setattr(ha, "sync_quietly", lambda: {"ok": False, "error": "unreachable"})
+    assert c.post("/api/channel/timers/apply", json={}).json() == {"timers": {"changed": ["x"]}, "ha": {"ok": False, "error": "unreachable"}}
 
 
 def test_branding_preview_needs_a_rendered_film_and_serves_only_preview_files(env):

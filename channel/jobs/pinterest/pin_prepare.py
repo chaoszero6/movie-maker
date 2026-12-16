@@ -16,6 +16,11 @@ import json, os, re, subprocess, sys, time, urllib.request
 
 W = "/opt/claude-desktop/workspace"
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(HERE))))
+from channel import paths as CH, settings          # noqa: E402  the channel is chosen with CHANNEL_DATA
+MAIN = CH.is_main()                                # hahakidstamil pins in Tamil, every other channel in English
+if not MAIN:
+    os.environ["PIN_CHANNEL"] = str(settings.get("posting.name") or CH.data().name)
 slug, vid, kind = sys.argv[1:4]
 os.makedirs(f"{W}/pin", exist_ok=True)
 
@@ -40,7 +45,7 @@ vd = d["videoDetails"]
 link = f"https://youtube.com/shorts/{vid}" if kind == "short" else f"https://youtu.be/{vid}"
 base = re.sub(r"\s*#\w+", "", vd["title"]).strip()
 main = base.split("|")[0].strip()
-title = f"{main} | Full Story on YouTube"
+title = f"{main} | {'Full Story' if MAIN else 'Watch'} on YouTube"
 if len(title) > 100:
     title = main[:100].rsplit(" ", 1)[0]
 
@@ -49,7 +54,7 @@ tags = [t for t in re.findall(r"(?m)^\s*(#[^\s#]+)\s*$", raw) if t.lower() not i
 lines = [l.strip() for l in raw.split("\n") if l.strip() and not l.strip().startswith("#")
          and not re.match(r"^\d+:\d\d", l.strip()) and "Like" not in l and "Subscribe" not in l
          and "Chapters" not in l]
-cta = f"▶ முழு கதை யூடியூப்ல பாருங்க! Watch the full story on YouTube 👉 {link}"
+cta = f"▶ முழு கதை யூடியூப்ல பாருங்க! Watch the full story on YouTube 👉 {link}" if MAIN else f"▶ Watch it on YouTube 👉 {link}"
 body = ""
 for w in " ".join(lines).split(" "):               # cut at a word boundary, never mid-word
     if len(cta) + 1 + len(body) + len(w) + 1 > 400:
@@ -85,8 +90,8 @@ else:
             except Exception:
                 continue
     # the card font has Tamil, digits and punctuation but no Latin letters or emoji
-    card_title = re.sub(r"[A-Za-z]+", "", main)
-    card_title = re.sub(r"[^஀-௿0-9 !?.,:\-–]", "", card_title)
+    card_title = re.sub(r"[A-Za-z]+", "", main) if MAIN else main
+    card_title = re.sub(r"[^஀-௿0-9 !?.,:\-–]" if MAIN else r"[^ -ɏ–’]", "", card_title)
     card_title = re.sub(r"\s+", " ", card_title).strip(" -–")
     out = f"{W}/pin/{slug}-card.jpg"
     subprocess.run([sys.executable, f"{HERE}/make_pin_media.py", "card", thumb, out, card_title], check=True, stdin=subprocess.DEVNULL,

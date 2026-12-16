@@ -11,7 +11,8 @@
 #      (URL in /root/temp/pc-evening-webhook.url, root-only) with success or failed, then /root/desktop/switch-off.sh.
 # Status: daily-4am/<date>/evening/status.log and daily-4am/status.log ("evening:" lines).
 # Other channels (data/channels/<id>, chosen with CHANNEL_DATA; units mmchan-<id>-post and mmchan-<id>-repost-*): the same run for the film
-#   given to the day in the Channel tab, or the next waiting one. They never switch the PC off. Only one channel uses the browser at a time.
+#   given to the day in the Channel tab, or the next waiting one. Only one channel uses the browser at a time. They switch the PC off only
+#   when Home Assistant wakes it for them: /root/temp/pc-<channel id>-webhook.url exists and the boot was in the post's boot window.
 # Test:   DRY_RUN=1 bash post_evening.sh   (no Claude, no posting, no webhook, no power-off)
 # POST_SLOT=noon (hahakids-noon-post.timer, Saturday and Sunday 12:35; user's request 2026-11-28): the same run for the
 #   day's SECOND film, which the 04:00 job made in <date>/film2. Status in <date>/noon/status.log and "noon:" lines.
@@ -60,6 +61,12 @@ read -r _a _b _c _d <<< "$(ch window "$SLOT" 2>/dev/null)"
 [ -n "${_a:-}" ] && { RUN_FROM=$_a; RUN_UNTIL=$_b; BOOT_FROM=$_c; BOOT_TO=$_d; }
 ONEOFF=0; [ "$SLOT" = noon ] && ONEOFF=1                    # one-off webhook and clean-stop path (the weekend post, and any repost)
 if [ -n "${REPOST_AT:-}" ]; then ONEOFF=1; WEBHOOK_FILE=/root/temp/pc-oneoff-webhook.url; fi
+WAKE=0                                                # Home Assistant wakes the PC for this channel's post
+if [ "$MAIN" = 0 ]; then
+    wf="${PC_WEBHOOK_DIR:-/root/temp}/pc-$(basename "$DATA")-webhook.url"
+    if [ -s "$wf" ]; then WAKE=1; ONEOFF=1; WEBHOOK_FILE="$wf"; fi
+fi
+ALREADY=0
 START=$(date +%s)
 cd "$ROOT" || exit 1
 mkdir -p "$EV"
@@ -70,7 +77,11 @@ exec 9> "$DAILY/.lock-evening"
 flock -n 9 || { echo "$(date '+%F %T') $SLOT: another posting run is active; not started" >> "$DAILY/status.log"; exit 0; }
 if [ "$DRY_RUN" != 1 ]; then
     if [ -n "${REPOST_DAY:-}" ]; then for f in started finished; do [ -f "$EV/$f" ] && mv "$EV/$f" "$EV/$f.before-repost-$(date +%H%M%S)"; done; fi
-    [ -f "$EV/started" ] && { echo "$(date '+%F %T') $SLOT: $DAY already ran; not started again" >> "$DAILY/status.log"; exit 0; }
+    if [ -f "$EV/started" ]; then
+        # posted earlier, then woken by Home Assistant for the usual time: nothing to post, but the PC must go off again
+        if [ "$WAKE" = 1 ] && [ -f "$EV/finished" ] && [ "$(stat -c %Y "$EV/finished")" -lt "$(date -d "$(uptime -s)" +%s)" ]; then ALREADY=1
+        else echo "$(date '+%F %T') $SLOT: $DAY already ran; not started again" >> "$DAILY/status.log"; exit 0; fi
+    fi
     if [ -z "${FORCE_RUN:-}" ]; then
         if [ "$START" -ge "$(date -d "$DAY $RUN_UNTIL" +%s)" ] || [ "$START" -lt "$(date -d "$DAY $RUN_FROM" +%s)" ]; then
             echo "$(date '+%F %T') $SLOT: catch-up start outside $RUN_FROM-$RUN_UNTIL (PC switched on late); skipped" >> "$DAILY/status.log"; exit 0
@@ -79,7 +90,7 @@ if [ "$DRY_RUN" != 1 ]; then
             echo "$(date '+%F %T') noon: not a Saturday or Sunday; skipped" >> "$DAILY/status.log"; exit 0
         fi
     fi
-    date '+%F %T' > "$EV/started"
+    [ "$ALREADY" = 1 ] || date '+%F %T' > "$EV/started"
 fi
 
 # Did Home Assistant power the PC on for this run? (boot between 19:15 and 19:35 today; 12:10 and 12:50 for noon)
@@ -88,19 +99,14 @@ if [ -n "${REPOST_AT:-}" ]; then
     RA=$(date -d "${REPOST_AT/T/ }" +%s); if [ "$BOOT" -ge $((RA - 1500)) ] && [ "$BOOT" -le $((RA + 300)) ]; then HA_BOOT=1; else HA_BOOT=0; fi
 elif [ "$BOOT" -ge "$(date -d "$DAY $BOOT_FROM" +%s)" ] && [ "$BOOT" -le "$(date -d "$DAY $BOOT_TO" +%s)" ]; then HA_BOOT=1; else HA_BOOT=0; fi
 [ -n "${FORCE_HA_BOOT:-}" ] && HA_BOOT="$FORCE_HA_BOOT"
-[ "$MAIN" = 1 ] || HA_BOOT=0                          # only the main channel switches the PC off
+[ "$MAIN" = 1 ] || [ "$WAKE" = 1 ] || HA_BOOT=0       # another channel switches the PC off only when it was woken for it
 log "START (boot $(uptime -s), HA boot: $([ $HA_BOOT = 1 ] && echo yes || echo no)$([ "$DRY_RUN" = 1 ] && echo ', DRY RUN'))"
 
 notify_and_power_off() {   # <status> [detail]
     local status="$1" detail="${2:-}" body url i sent=0
     if [ "$HA_BOOT" != 1 ]; then log "PC was not switched on by Home Assistant $WHEN: no notify, no power-off"; return 0; fi
-    # let the morning film finish if it is somehow still running, and a post of another channel
-    while systemctl list-units --type=service --state=active --plain --no-legend 'hahakids-daily-film*' | grep -q .; do
-        [ "$DRY_RUN" = 1 ] && break; log "waiting for the daily film job to finish"; sleep 300
-    done
-    while systemctl list-units --type=service --state=active,activating --plain --no-legend 'mmchan-*' | grep -q .; do
-        [ "$DRY_RUN" = 1 ] && break; log "waiting for another channel's post to finish"; sleep 120
-    done
+    # other running or imminent jobs first (channel/power.py)
+    if [ "$DRY_RUN" != 1 ]; then ch power-wait 2>> "$EV/run.log" | while IFS= read -r l; do log "$l"; done; fi
     if [ "$status" = success ]; then body='{"status":"success"}'
     else body=$(python3 -c 'import json,sys; print(json.dumps({"status":"failed","detail":sys.argv[1][:120]}))' "$detail"); fi
     url=$(head -1 "$WEBHOOK_FILE" 2>/dev/null)
@@ -147,6 +153,8 @@ finish() {   # <status> [detail]
     exit 0
 }
 
+if [ "$ALREADY" = 1 ]; then log "already posted earlier today; only switching the PC off"; notify_and_power_off success; exit 0; fi
+
 # Paused from the dashboard (Channel > Overview): post nothing; on a Home Assistant boot still end like a normal run (notify, power off)
 if [ "$DRY_RUN" != 1 ] && [ -z "${REPOST_DAY:-}" ] && [ "$(chget paused.$SLOT false)" = true ]; then
     log "paused from the dashboard; skipped"
@@ -158,7 +166,7 @@ fi
 # 1. Today's film
 if [ "$MAIN" = 0 ]; then
     [ "$(plat instagram)" = on ] || [ "$(plat youtube)" = on ] || finish failed "no Instagram or YouTube link is set for this channel (Channel > Settings)"
-    [ -s "$FILMJOB/slug" ] || [ "$DRY_RUN" = 1 ] || ch next-film "$DAY" >> "$EV/run.log" 2>&1
+    [ -s "$FILMJOB/slug" ] || [ "$DRY_RUN" = 1 ] || ch next-film "$DAY" "$SLOT" >> "$EV/run.log" 2>&1
     if [ ! -s "$FILMJOB/slug" ]; then
         # a channel that makes its own films (Schedule > Make a film): its film may simply not exist yet (the first day); that is no failure,
         # unless today's film job failed, which is reported with its reason

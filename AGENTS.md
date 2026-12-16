@@ -488,7 +488,9 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
     (`stories.auto_write_when_empty`). Entries are `film.py` (engine `legacy`) or `mm.json` (engine `moviemaker`: a movie-maker project run by
     `channel/engines.py` through this dashboard's API).
   - **Schedule**: times, 1 or 2 films per weekday, platform switches; Apply rewrites the three timers (`channel/timers.py`, backups `.bak-<date>-channel`)
-    and sets Home Assistant's helpers (`channel/ha.py`, setup in `docs/channel/runbook/home-assistant.md`).
+    and rewrites the PC plug automations on 245 from every
+    channel's schedule (`channel/ha.py`, `docs/channel/runbook/home-assistant.md`; also on a reschedule and by *Refresh on Home Assistant*, which
+    lists each job's switch-on time and switch-off URL). Never edit those automations by hand.
   - **Posting**: account check before every post (`channel/preflight.py`: right Instagram profile / YouTube channel / Pinterest board, signed in, allowed to
     post; warn-only unless `accounts.preflight.enforce`), a view-only live picture of the browser container, the self-heal timeline
     (`channel/heal.py`: one whitelisted action per step, never CAPTCHA/password/2-step), Retry now / Reschedule (a one-off `hahakids-repost-*` timer
@@ -514,6 +516,9 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
     `CHANNEL_DATA=<repo>/data/channels/<id>` before `python -m channel …`.
   - Films of another channel are finished movie-maker films: `GET /api/channel/films?channel=<id>`, `POST` `{"project", "kit": {"title", "description",
     "tags", "caption"}}` adds one, `POST …/films/post {"entry", "at"?}` **publishes** it (one a day; only when the user asks). `channel/films.py`.
+  - **Two posts a day** (any other channel): its Schedule tab sets Off / 1 / 2 per weekday (`schedule.post_days`, `films_per_day`, `noon_time`).
+    The second post is `mmchan-<id>-noon` (`POST_SLOT=noon`, film noted in `daily/<day>/film2/`), film making makes two films that day, and
+    Home Assistant gets a second switch-on.
   - **Making films** (`channel/making.py`, settings `making`, its Schedule tab): `when` `off` | `after_main` (run_daily.sh starts
     `mmchan-<id>-film.service` once hahakidstamil's 04:00 job has finished; on a Home Assistant boot the power-off waits for it) | `time` (its own
     `mmchan-<id>-film.timer`). The job takes the first of `making.ideas` (removed when done), else (`when_empty: auto`) the next series episode or an
@@ -529,7 +534,9 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
   - Accounts: a platform without a link is skipped (`unset`). Before each post the account check reads which account is open and switches with the
     site's own switcher; with more than one channel, a wrong or unconfirmed account blocks that platform. It never signs in: a missing login is
     reported as "log in once". One channel at a time uses the browser (`channel/browser.py`, `data/channels/browser-account.lock`).
-  - The AI models, endpoints and keys are shared. The Tamil writer, the 04:00 film job, Home Assistant and Cleanup are main-only. Another channel
-    never switches the PC on or off, and posts by itself only when posting days are chosen in its Schedule.
+  - The AI models, endpoints and keys are shared. The Tamil writer and the 04:00 film job are main-only. Pinterest is off for a new
+    channel (Settings: username and board; Schedule: the switch; its pins are in English). Cleanup works per channel: another channel's film is
+    offered only when it is posted on every platform that is on and its movie-maker project still holds the same file. Home Assistant wakes the PC for another
+    channel's posts and timed films too, and they switch it off again. It posts by itself only when posting days are chosen in its Schedule.
   - In scripts and code take names, ids, links and texts from `channel/tasks.py` and the settings, never as constants.
   Tests: `.venv/bin/python -m pytest -q tests/test_channel_*.py`.
