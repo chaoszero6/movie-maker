@@ -525,6 +525,12 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
     idea from the writer AI (Claude may search the web for trends) built on the channel's `about`; renders it as an autonomous movie-maker project
     (`single_shot`, `min_s`–`length_s`, `orientation`, `quality`) and adds it to Films, on hold while `hold` is true. Log `daily/<day>/make/status.log`,
     Overview card "Today's film" (pause, stop, run now). `python -m channel make-film [--force]`.
+    `making.prepared` lists planned projects (`{"project","title","text","hook"}`, stopped with `start {"until": "plan"}`): the job takes
+    the first and only renders it; one that fails goes to the end of the list.
+    `making.guides` are movie-maker guides the idea, story and prompt writers follow. `making.review_guide` + `making.review_llm`
+    (a profile with vision) check every finished film from its frames (`channel/review.py`, result in the queue entry's
+    `review.json`, shown in Films): a serious fault, or no answer, leaves it on hold. Films added by hand are not checked;
+    `CHANNEL_DATA=… python -m channel review-film <entry>` checks one (it does not change the hold).
   - Channel addresses are `#/channel/<id>/<tab>`, hahakidstamil included. `GET /api/channels/busy` says which channel holds the posting browser
     and the film maker; Run now / Retry now wait behind another channel and refuse only for a job of the same channel.
   - **One job at a time across channels**: every film job (run_daily.sh too) holds `data/channels/film.lock`; a second one waits. Posts queue on

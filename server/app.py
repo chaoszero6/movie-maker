@@ -372,6 +372,8 @@ def create_episode(pid: str, body: dict = Body(...)):
         raise HTTPException(400, "write a story or a hint for the episode")
     p = SR.new_episode(sp, text=text, input_kind=body.get("input_kind") or "hint", title=body.get("title", ""),
                        notes=body.get("notes") or "", run_mode=body.get("run_mode", ""), render=body.get("render"))
+    if body.get("guides"):
+        p.update(lambda d: d.update(guides=_clean_guides(body["guides"])))
     n = p.load()["series"]["number"]
     bus.emit(sp.id, "project", {})
     if body.get("start", True):

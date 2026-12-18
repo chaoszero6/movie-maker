@@ -87,6 +87,10 @@ DEFAULTS: dict[str, Any] = {
         "min_s": 0,                # single films only: at least this long (0 = no minimum)
         "single_shot": False,      # one continuous shot, no cuts
         "notes": "",               # directing notes for every film (a series adds its own notes first)
+        "prepared": [],            # planned movie-maker projects {"project","title","text","hook"}: taken first, only rendered
+        "guides": [],              # movie-maker guide ids the story and prompt writers follow
+        "review_guide": "",        # a guide id: a model checks each finished film with it, a failed one stays on hold; "" = no check
+        "review_llm": "local",     # the movie-maker LLM profile (with vision) that checks
         "hold": True,              # a new film waits on hold in Films until the owner releases it
     },
 }
@@ -266,6 +270,14 @@ def validate(s: dict) -> list[str]:
         bad.append("making.length_s must be 10-300 seconds")
     if not isinstance(m.get("min_s"), (int, float)) or isinstance(m.get("min_s"), bool) or not 0 <= m["min_s"] <= m.get("length_s", 0):
         bad.append("making.min_s must be 0 or more and not longer than making.length_s")
+    gid = re.compile(r"^[a-z0-9-]{0,80}$")
+    if not isinstance(m.get("prepared"), list) or len(m["prepared"]) > 100 or any(
+            not isinstance(x, dict) or not x.get("project") or not gid.match(str(x["project"])) for x in m["prepared"]):
+        bad.append("making.prepared must be a list of planned projects")
+    if not isinstance(m.get("guides"), list) or any(not isinstance(x, str) or not gid.match(x) for x in m["guides"]):
+        bad.append("making.guides must be a list of guide ids")
+    if not gid.match(str(m.get("review_guide", ""))) or not str(m.get("review_llm", "")).strip():
+        bad.append("making.review_guide must be a guide id or empty, making.review_llm an LLM profile name")
     if not isinstance(m.get("single_shot"), bool):
         bad.append("making.single_shot must be true or false")
     if not isinstance(m.get("hold"), bool) or len(str(m.get("notes", ""))) > 4000:

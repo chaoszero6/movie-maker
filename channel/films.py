@@ -164,7 +164,8 @@ def films() -> list[dict]:
     for e in status.queue():
         day, post_state = given.get(e["slug"], ("", ""))
         rows.append({**{k: e[k] for k in ("entry", "slug", "state", "film")}, "title": read_kit(e["slug"])["title"] or e["slug"], "project": mm.get(e["entry"], {}).get("project", ""),
-                     "day": day, "post_state": post_state, "posted": posted.get(e["slug"], {}), "kit": read_kit(e["slug"])})
+                     "day": day, "post_state": post_state, "posted": posted.get(e["slug"], {}), "kit": read_kit(e["slug"]),
+                     "review": status._read_json(paths.QUEUE / e["entry"] / "review.json") or None})
     return rows
 
 

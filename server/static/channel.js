@@ -191,7 +191,8 @@ async function chFilms(body) {
       const post = chBtn("Post now…", () => postNow(f), "sm primary");
       const why = !ready() ? "No account is linked" : today;
       grid.append(h("div", { class: "card ch-q" }, h("div", { class: "row between" }, h("b", { class: "ch-slug" }, f.title), waiting ? h("span", { class: "badge acc" }, `waiting · ${i + 1}`) : held ? h("span", { class: "badge warn" }, "on hold") : f.post_state ? chBadge(f.post_state === "done" ? "done" : f.post_state, f.post_state === "done" ? "posted" : f.post_state === "pending" ? "planned" : undefined) : h("span", { class: "badge" }, f.state)),
-        f.day ? h("div", { class: "small muted" }, chDate(f.day)) : null, links.length ? h("div", { class: "row small" }, links.map(([l, u]) => chLink(u, `✓ ${l}`))) : null,
+        f.day ? h("div", { class: "small muted" }, chDate(f.day)) : null,
+        f.review ? h("div", { class: `small ${f.review.passed ? "muted" : "warn-text"}` }, f.review.passed ? "✓ passed the check" : f.review.error ? `Check could not run: ${f.review.error}` : `Check failed: ${f.review.faults.filter((x) => x.severity === "serious").map((x) => x.text).join("; ")}`) : null, links.length ? h("div", { class: "row small" }, links.map(([l, u]) => chLink(u, `✓ ${l}`))) : null,
         h("div", { class: "row" }, h("button", { class: "sm", onclick: () => chPlay(f.slug, f.title) }, "▶ Watch"), h("button", { class: "sm", onclick: () => edit(f) }, "Texts"),
           waiting ? [i > 0 ? h("button", { class: "sm ghost", "aria-label": "earlier", title: "earlier", onclick: () => move(-1) }, "↑") : null, i < order.length - 1 ? h("button", { class: "sm ghost", "aria-label": "later", title: "later", onclick: () => move(1) }, "↓") : null] : null,
           waiting || held ? chBtn(held ? "Release" : "Hold", async () => { await act(() => CAPI.post("/api/channel/schedule/hold", { entry: f.entry, held: !held })); await load(); }, "sm") : null,
@@ -235,7 +236,8 @@ function chAllChannels(rows) {
 }
 
 async function chOtherSchedule(body) {
-  const [R, D, ALL] = await Promise.all([CAPI.get("/api/channel/settings"), API.get("/api/defaults"), API.get("/api/channels/schedule")]);
+  const [R, D, ALL, G, L] = await Promise.all([CAPI.get("/api/channel/settings"), API.get("/api/defaults"), API.get("/api/channels/schedule"), API.get("/api/guides"), API.get("/api/settings")]);
+  const guideList = G.guides || G, llmNames = Object.keys(L.llm.profiles);
   const s = R.settings, v = clone({ schedule: s.schedule, making: s.making, platforms: s.platforms });
   const DAYS = [["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"], ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"]];
   const mainFilm = (ALL.find((r) => r.main) || { film: { time: "04:00" } }).film.time;
@@ -269,6 +271,7 @@ async function chOtherSchedule(body) {
     return [h("h3", {}, "What the film is"),
       h("p", { class: "muted small" }, s.series ? `Each film is the next episode of the series “${s.series}”: its cast, places and look stay the same.` : "Each film is a new movie-maker film. Its idea is the first line of the list below."),
       h("div", { class: "ch-form" },
+        m.prepared.length ? h("div", { class: "ch-wide" }, field(`Planned films, rendered first (${m.prepared.length})`, h("div", { class: "col" }, m.prepared.map((x) => h("div", { class: "row between small" }, h("a", { href: `#/p/${x.project}` }, x.title || x.project), h("button", { class: "sm ghost", onclick: () => { m.prepared = m.prepared.filter((y) => y !== x); draw(); } }, "Remove"))))), "Already written and planned: film making only renders them.") : null,
         h("div", { class: "ch-wide" }, field("Films to make (one idea per line; the first one is made next and then removed)", area(m.ideas.join("\n"), (x) => (m.ideas = x.split("\n").map((l) => l.trim()).filter(Boolean)), { rows: 4, placeholder: "A biker jumps the drawbridge just as it opens, lands on a moving ferry and waves at the captain." }))),
         h("div", { class: "ch-wide" }, field("When the list is empty", segmented([["auto", s.series ? "The AI makes up the next episode on today's trends" : "The AI makes up a new idea on today's trends"], ["skip", "Make nothing"]], m.when_empty, (x) => (m.when_empty = x)),
           "The writer AI (set in hahakidstamil → Settings) reads “What this channel is” in this channel's Settings, looks at what is trending (Claude searches the web) and avoids the channel's earlier films.")),
@@ -278,6 +281,9 @@ async function chOtherSchedule(body) {
         field("Longest film (s)", num(m.length_s, (x) => (m.length_s = x ?? 40), { min: 10, max: 300 })),
         chk("One continuous shot (no cuts)", m.single_shot, (x) => (m.single_shot = x)),
         h("div", { class: "ch-wide" }, field("Directing notes for every film", area(m.notes, (x) => (m.notes = x), { rows: 3 }))),
+        h("div", { class: "ch-wide" }, field("Guides the writers follow", h("div", { class: "col" }, guideList.map((g) => chk(g.title, m.guides.includes(g.id), (x) => (m.guides = x ? [...m.guides, g.id] : m.guides.filter((i) => i !== g.id))))))),
+        field("Check finished films with", sel([["", "no check"], ...guideList.map((g) => [g.id, g.title])], m.review_guide, (x) => (m.review_guide = x)), "A film that fails stays on hold."),
+        field("Checking model", sel(llmNames.map((n) => [n, n]), m.review_llm, (x) => (m.review_llm = x)), "An LLM profile with vision"),
         chk("New films wait on hold in Films until I release them", m.hold, (x) => (m.hold = x)))];
   }
   async function preview() {

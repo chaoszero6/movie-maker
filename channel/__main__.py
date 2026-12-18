@@ -5,7 +5,8 @@
   overview                        the dashboard's overview as JSON
   write [--auto] [--engine E] [--hint T]   write one ready queue film now (prints its entry)
   writer-run <id>                 (internal) run a writer request
-  make-film [--force]             make this channel's film now (channels other than the main one; channel/making.py)
+  review-film <entry>              check a film of this channel's queue with the local model
+make-film [--force]             make this channel's film now (channels other than the main one; channel/making.py)
   start-followers [--dry-run]     start the film jobs that come after the 04:00 job (run_daily.sh calls it)
 """
 import json
@@ -124,6 +125,9 @@ def main(argv: list[str]) -> int:
         w = timers.window(args[0])
         print(w["run_from"], w["run_until"], w["boot_from"], w["boot_to"])
         return 0
+    if cmd == "review-film" and args:
+        from . import review
+        return 0 if review.review(args[0]) else 1
     if cmd == "make-film":
         from . import ha, making, power, registry
         force = "--force" in args

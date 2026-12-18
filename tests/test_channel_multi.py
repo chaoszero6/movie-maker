@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from channel import analytics, browser, films, ha, heal, paths, preflight, registry, settings, status, tasks, timers
+from channel import analytics, browser, films, ha, heal, making, paths, preflight, registry, review, settings, status, tasks, timers
 from server import channel_api
 from tests._chan import patch_paths
 
@@ -432,3 +432,27 @@ def test_waiting_films_are_listed_and_a_late_boot_still_posts(chan, pen):
         assert row["status"] == "waiting" and row["date"]
         assert timers.window("evening")["run_until"] == "23:30"
     assert timers.window("evening")["run_until"] == "20:30"
+
+
+def test_a_film_that_fails_the_check_is_not_passed(chan, pen, monkeypatch):
+    project(paths.REPO, "a")
+    with paths.use(pen):
+        entry = films.add("a", {**KIT, "title": "Cookie Tin"})["entry"]
+        monkeypatch.setattr(review, "judge", lambda *a: review.Verdict(seen="x", faults=[review.Fault(text="two cars")]))
+        assert not review.review(entry, lambda t: None) and films.films()[0]["review"]["faults"][0]["text"] == "two cars"
+        monkeypatch.setattr(review, "judge", lambda *a: review.Verdict(seen="x", faults=[review.Fault(text="flicker", severity="minor")]))
+        assert review.review(entry, lambda t: None)
+        def down(*a):
+            raise RuntimeError("model is down")
+        monkeypatch.setattr(review, "judge", down)
+        assert not review.review(entry, lambda t: None)
+
+
+def test_a_prepared_film_is_taken_first(chan, pen):
+    with paths.use(pen):
+        settings.save({"making": {"ideas": ["an idea"], "prepared": [{"project": "a", "title": "A"}, {"project": "b"}]}})
+        assert making.pick(settings.load(), print)["project"] == "a"
+        making._move_prepared("a", again=True)
+        assert [x["project"] for x in settings.get("making.prepared")] == ["b", "a"]
+        making._move_prepared("b")
+        assert [x["project"] for x in settings.get("making.prepared")] == ["a"]

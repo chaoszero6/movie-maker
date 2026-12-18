@@ -23,7 +23,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import browser, engines, films, llm, paths, registry, schedule, settings, status
+from moviemaker import guides
+
+from . import browser, engines, films, llm, paths, registry, review, schedule, settings, status
 
 WD = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 LOCK_WAIT_H = 12
@@ -97,12 +99,14 @@ def write_idea(s: dict, log) -> dict | None:
               'what happens moment by moment, and the funny payoff>", "hook": "<1-2 short lines for the YouTube description that make the '
               'channel\'s audience watch and comment: a teaser that does not give the payoff away, then a question to the viewers; one or two '
               'emoji at most, no hashtags>"}.')
+    rules = "".join(f"{g['body']}\n" for g in map(guides.get, m.get("guides", [])) if g)
     cast = series_cast(s["series"]) if s.get("series") else ""
     user = (f"The channel: {about['channel']}. One video: {about['film']}.\n"
             + (f"Every video is an episode of this series; use only its characters and places (pick one or two characters):\n{cast}\n" if cast else "")
             + (f"About the channel, its audience and what to avoid:\n{about['text']}\n" if about.get("text") else "")
             + (f"Directing notes:\n{m['notes']}\n" if m.get("notes") else "")
             + f"Shape: {shape_notes(m)}\n"
+            + (f"Rules the video must follow:\n{rules}" if rules else "")
             + "First check what is trending this week on YouTube Shorts, TikTok and Instagram Reels for this audience (search the web if you can), "
               "and build the idea on one of those trends. It must be new: not one of the channel's earlier videos:\n"
             + "\n".join(f"- {t}" for t in _made_titles()) + "\n"
@@ -124,6 +128,9 @@ def write_idea(s: dict, log) -> dict | None:
 def pick(s: dict, log) -> dict | None:
     """{"text", "title", "from_list": bool} for the next film, or None when there is nothing to make."""
     m = s["making"]
+    if m.get("prepared"):
+        x = m["prepared"][0]
+        return {"text": x.get("text", ""), "title": x.get("title", ""), "hook": x.get("hook", ""), "project": x["project"], "from_list": False}
     if m["ideas"]:
         return {"text": m["ideas"][0].strip(), "title": "", "from_list": True}
     if m["when_empty"] != "auto":
@@ -151,9 +158,13 @@ def payload(s: dict, src: dict) -> tuple[str, dict]:
     if m.get("single_shot"):
         render["max_shot_length_s"] = float(m["length_s"])
     render.update({"length_mode": "auto", "max_film_length_s": float(m["length_s"]), "target_length_s": float(m["length_s"])})
+    if m.get("single_shot") and int(m.get("min_s") or 0) >= m["length_s"] - 1:      # a set length, not "as long as it takes"
+        render.update({"length_mode": "fixed", "shot_length_s": float(m["length_s"])})
     if not s["series"]:
         render["orientation"] = m["orientation"]                # a series keeps its own
     body = {"text": src["text"], "input_kind": "hint", "title": src["title"], "notes": notes, "run_mode": "autonomous", "render": render, "start": True}
+    if m.get("guides"):
+        body["guides"] = {"film": list(m["guides"]), "pool": [], "pool_all": False}
     return (f"/api/projects/{s['series']}/episodes" if s["series"] else "/api/projects"), body
 
 
@@ -184,6 +195,13 @@ def _drop_idea(text: str) -> None:
             ideas.pop(i)
             settings.save({"making": {"ideas": ideas}})
             return
+
+
+def _move_prepared(pid: str, again: bool = False) -> None:
+    """Take a prepared project off the list; `again`: put it last, so one broken project does not block every day."""
+    rows = list(settings.get("making.prepared", []))
+    mine = [x for x in rows if x.get("project") == pid]
+    settings.save({"making": {"prepared": [x for x in rows if x.get("project") != pid] + (mine if again else [])}})
 
 
 # ---- the job -------------------------------------------------------------------------------------------------------------
@@ -239,22 +257,40 @@ def _one_film(s: dict, jd: Path, day: str, n: str, log) -> str | None:
             src = pick(s, log)
             if not src:
                 return None
-            path, body = payload(s, src)
-            pid = engines._api("POST", path, body)["id"]
+            if src.get("project"):                     # planned earlier: only render it
+                pid = src["project"]
+            else:
+                path, body = payload(s, src)
+                pid = engines._api("POST", path, body)["id"]
             (jd / f"project_id{n}").write_text(pid + "\n")
             (jd / f"idea{n}.json").write_text(json.dumps(src, ensure_ascii=False), encoding="utf-8")
             log(f"movie-maker project {pid} started ({'episode of ' + s['series'] if s['series'] else 'a single film'}): {src['text'][:120]}")
-        p = engines.wait_done(pid, log)
+        try:
+            if src.get("project"):
+                engines._api("POST", f"/api/projects/{pid}/resume", {})
+            p = engines.wait_done(pid, log)
+        except engines.EngineError:
+            if src.get("project"):
+                _move_prepared(pid, again=True)
+            raise
+        if src.get("project"):
+            _move_prepared(pid)
+        title = (p.get("title") or src["title"] or f"{registry.current()['name']} {day}")[:100]
+        added = films.add(pid, kit_for(s, title, src))
+        checked, hold = bool(s["making"].get("review_guide")), s["making"]["hold"]
+        if hold or checked:                        # held first: a post must never take a film that is still being checked
+            schedule.set_hold(added["entry"], True)
+        (jd / f"slug{n}").write_text(added["slug"] + "\n")
+        if checked:                                # still under the film lock: one heavy job at a time
+            if not review.check(added["entry"], log):
+                hold = True
+            elif not hold:
+                schedule.set_hold(added["entry"], False)
     finally:
         fh.close()
-    title = (p.get("title") or src["title"] or f"{registry.current()['name']} {day}")[:100]
-    added = films.add(pid, kit_for(s, title, src))
-    (jd / f"slug{n}").write_text(added["slug"] + "\n")
-    if s["making"]["hold"]:
-        schedule.set_hold(added["entry"], True)
     if src["from_list"]:
         _drop_idea(src["text"])
-    return f"{added['slug']}: “{title}” is in Films" + (", on hold until you release it" if s["making"]["hold"] else ", waiting for its post")
+    return f"{added['slug']}: “{title}” is in Films" + (", on hold until you release it" if hold else ", waiting for its post")
 
 
 def run(force: bool = False) -> int:
