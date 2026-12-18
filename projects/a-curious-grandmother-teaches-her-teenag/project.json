@@ -112,7 +112,7 @@
   "agent": {
     "run_mode": "pause_after_keyframes",
     "review_keyframes": true,
-    "max_redo": 2,
+    "max_redo": 0,
     "hint_words": 120
   },
   "rating": "all_ages",
@@ -254,7 +254,7 @@
     "f06bc1390026e748",
     "f13da48c7b5a5ab1"
   ],
-  "updated": 1796574624.7845967,
+  "updated": 1796840108.5649576,
   "film": {
     "sig": "b7db90dc3d5e3c6e",
     "file": "The Second Dosa.mp4",

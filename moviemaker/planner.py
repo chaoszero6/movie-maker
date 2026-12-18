@@ -328,8 +328,11 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
     max_len = float(render.get("max_shot_length_s", 10))
     wps = config.PACES.get(render.get("pace", "normal"), config.PACES["normal"])["wps"]
 
+    off_guide: list[str] = []          # shots outside a guide's suggested screen time: a warning, never a retry reason
+
     def check(out: ShotsOut) -> list[str]:
         probs = []
+        off_guide.clear()              # only the answer that is accepted gets reported
         if not out.shots:
             probs.append("the scene has no shots")
         for i, sh in enumerate(out.shots):
@@ -369,8 +372,8 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
                              f"shorten the line or lengthen the shot")
             if dur_lo is not None and not (dur_lo - 1 <= sh.duration_s <= dur_hi + 1) and \
                     1 <= sh.duration_s <= max_len and dur_lo <= max_len:
-                probs.append(f"shot {sh.id}: the guides suggest {dur_lo:g}–{min(dur_hi, max_len):g} s per shot, "
-                             f"not {sh.duration_s:g} s")
+                off_guide.append(f"shot {sh.id}: {sh.duration_s:g} s, the guides suggest "
+                                 f"{dur_lo:g}–{min(dur_hi, max_len):g} s per shot")
             if not 1 <= sh.duration_s <= max_len:
                 probs.append(f"shot {sh.id}: duration_s must be 1..{max_len:g}")
             if sh.continuous_with_next and i == len(out.shots) - 1:
@@ -378,6 +381,9 @@ def write_shots(llm: Client, story: str, bible: BibleOut, scene: SceneBrief, not
         return probs                  # continuity is only a warning (shown on the plan), never a reason to retry
 
     shots = llm.json(ShotsOut, system, user, extra_check=check, on_wait=log).shots
+    if off_guide:
+        log(f"scene {scene.id}: shots outside the guides' suggested screen time (a warning, not an error): "
+            + "; ".join(off_guide))
     if render.get("end_state"):
         for sh in shots:
             fill_end_state(sh)

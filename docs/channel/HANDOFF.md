@@ -192,3 +192,10 @@ Rules and how-tos: `AGENTS.md`, `docs/runbook/`.
 - 2026-12-12 07:41 (dashboard cleanup, owner confirmed in the Channel tab): deleted 50 files (old encodes), freed 269 MB; free 115.7 -> 115.9 GB
 - 2026-12-13 05:12 (dashboard, owner): stopped hahakids-daily-film.service
 - 2026-12-13 05:53 (Claude, at the owner's request): restarted hahakids-daily-film.service after the 05:12 stop, siru-thuli from clip 7
+- 2026-12-16 21:50 (dashboard cleanup, owner confirmed in the Channel tab): deleted 133 files (amma-inge-vaa, damaar-saththam, man-kuthirai-mani, peraasai-padagu, sali-pidikkum, siru-thuli, solakolla-bommai, thairiya-nizhal, thalaiyaatti-bommai, vaanavil-painter, vidukathai-aamai), freed 2689 MB; free 444.6 -> 447.3 GB
+- 2026-12-18 00:45 (claude, owner: "create 10 more stories for hahakidstamil"): **queue refilled, 26-35 written and `ready`** (builder, check_plan, check_hook and
+  two Tamil passes; 42-48 s each, not rendered). 8 come from the 12 Dec analytics ideas (now `written` in ideas.json), 30 pallu-kadai and 35 kurattai-rayil are new. Experiments registered:
+  26 (rhyme with a hand action), 27 and 29 (feeding time), 31 (guessing game), 32 (ending for mothers). Rows in used_ideas.md. Idea "முந்தானைக்குள்ள யாரு?" left open: too close to 32.
+- 2026-12-18 04:07 (claude, owner: "create some more stories"): **36-40 written and `ready`** (same checks, 43-46 s each, not rendered):
+  36 vanakkam-sollu (shy with guests; from the last open analytics idea, moved from a saree to the hall curtain), 37 puli-nagam (nail cutting),
+  38 keerai-balam (eat your greens, Pongal rope contest), 39 idi-yaanai (fear of thunder, "அர்ஜுனா"), 40 oru-parukkai (wasting food). Rows in used_ideas.md. Queue: 19 waiting after today's.
