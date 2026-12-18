@@ -6,6 +6,7 @@
   write [--auto] [--engine E] [--hint T]   write one ready queue film now (prints its entry)
   writer-run <id>                 (internal) run a writer request
   review-film <entry>              check a film of this channel's queue with the local model
+browser-up / browser-down         start the browser container if stopped (prints "started") / close Chrome and stop it
 make-film [--force]             make this channel's film now (channels other than the main one; channel/making.py)
   start-followers [--dry-run]     start the film jobs that come after the 04:00 job (run_daily.sh calls it)
 """
@@ -128,6 +129,14 @@ def main(argv: list[str]) -> int:
     if cmd == "review-film" and args:
         from . import review
         return 0 if review.review(args[0]) else 1
+    if cmd == "browser-up":                                  # for the shell jobs; they already hold the browser lock
+        from . import browser
+        print("started" if browser.start_if_stopped() else "running")
+        return 0
+    if cmd == "browser-down":
+        from . import browser
+        browser.stop_container()
+        return 0
     if cmd == "make-film":
         from . import ha, making, power, registry
         force = "--force" in args

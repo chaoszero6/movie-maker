@@ -15,6 +15,8 @@ PINLOG=${CHANNEL_DATA:-/root/temp/movie-maker/data/channel}/pinterest-posted.log
 log() { echo "$(date '+%F %T') $*" >> "$JD/status.log"; }
 mkdir -p "$JD/work"; touch "$PINLOG"
 log "start (v2: teaser and card Pins that point to YouTube)"
+CH() { PYTHONPATH=/root/temp/movie-maker python3 -m channel "$@"; }
+[ "$(CH browser-up)" = started ] && trap 'CH browser-down' EXIT      # started for this run only: stopped again after it
 
 : > "$JD/work/rows.tsv"
 while IFS=$'\t' read -r slug id kind; do

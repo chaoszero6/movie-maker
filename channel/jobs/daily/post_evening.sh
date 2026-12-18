@@ -135,6 +135,7 @@ notify_and_power_off() {   # <status> [detail]
 }
 
 finish() {   # <status> [detail]
+    declare -F browser_down > /dev/null && browser_down      # before the lock is released
     [ "${CHANNEL_BROWSER_HELD:-0}" = 1 ] && flock -u 8       # another channel may use the browser now
     if [ "$1" != success ]; then
         [ -n "${PRE_WHY:-}" ] && [ -n "${PRE_BLOCK// /}" ] && set -- "$1" "${2:-} [account check: ${PRE_WHY}]"
@@ -227,6 +228,11 @@ if ! flock -n 8; then
 fi
 export CHANNEL_BROWSER_HELD=1
 ch hold-note browser 2>> "$EV/run.log" || true
+# A stopped browser container is started for this run and stopped again when the run is over (one that was running stays on)
+BROWSER_STARTED=0
+browser_down() { [ "${BROWSER_STARTED:-0}" = 1 ] || return 0; BROWSER_STARTED=0; log "browser: work is over; stopping the container again"; ch browser-down 2>> "$EV/run.log"; }
+trap browser_down EXIT
+if [ "$(ch browser-up 2>> "$EV/run.log")" = started ]; then BROWSER_STARTED=1; log "browser: the container was stopped; started it"; fi
 
 # 3. Container and extension
 container_ok() {

@@ -14,7 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import paths, settings
+from . import browser, paths, settings
 
 ENDPOINT = "http://127.0.0.1:9224"                    # dsh-browser-proxy: the container Chrome first
 OVERLAY = Path.home() / ".dsh" / "overlays" / "browser-attach.patch.yml"
@@ -123,11 +123,12 @@ def test(mode: str | None = None) -> dict:
     except OSError:
         pass
     t0 = time.time()
-    if mode == "dsh":
-        run(name, 600)
-    else:
-        env = paths.env(CHROME_MODE=mode)
-        subprocess.run(["bash", str(paths.CODE / "jobs" / "youtube" / "chrome_run.sh"), name, "600"], env=env, capture_output=True, timeout=1800)
+    with browser.hold():                                  # starts a stopped browser container, and stops it again after
+        if mode == "dsh":
+            run(name, 600)
+        else:
+            env = paths.env(CHROME_MODE=mode, **{browser.HELD: "1"})
+            subprocess.run(["bash", str(paths.CODE / "jobs" / "youtube" / "chrome_run.sh"), name, "600"], env=env, capture_output=True, timeout=1800)
     out = paths.WORKSPACE / f"{name}.out"
     txt = out.read_text(encoding="utf-8", errors="replace") if out.is_file() else ""
     m = re.search(r"POSTER_TEST\s*(\{.*\})", txt.replace("`", ""))

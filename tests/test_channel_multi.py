@@ -456,3 +456,13 @@ def test_a_prepared_film_is_taken_first(chan, pen):
         assert [x["project"] for x in settings.get("making.prepared")] == ["b", "a"]
         making._move_prepared("b")
         assert [x["project"] for x in settings.get("making.prepared")] == ["a"]
+
+
+def test_a_browser_started_for_a_task_is_stopped_after_it(chan, monkeypatch):
+    calls = []
+    monkeypatch.setattr(browser, "stop_container", lambda: calls.append("stop"))
+    for started in (True, False):
+        monkeypatch.setattr(browser, "start_if_stopped", lambda *a, **k: started)
+        with browser.hold():
+            assert calls == ([] if started else ["stop"])
+    assert calls == ["stop"]

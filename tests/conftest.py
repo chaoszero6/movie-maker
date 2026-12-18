@@ -35,3 +35,11 @@ def _no_dashboard_token(monkeypatch):
         s["dashboard"]["token"] = ""
         return s
     monkeypatch.setattr(config, "load", load)
+
+
+@pytest.fixture(autouse=True)
+def _no_browser_container(monkeypatch):
+    """Tests must never start or stop the real browser container."""
+    from channel import browser
+    monkeypatch.setattr(browser, "start_if_stopped", lambda *a, **k: False)
+    monkeypatch.setattr(browser, "stop_container", lambda: None)

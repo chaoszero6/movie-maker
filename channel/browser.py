@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import subprocess
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,6 +18,8 @@ from . import jobprog, paths, registry
 
 HELD = "CHANNEL_BROWSER_HELD"
 WAIT_S = 3 * 3600
+CONTAINER = "claude-desktop"
+CLEAN_STOP = "/usr/local/sbin/claude-desktop-clean-stop.sh"     # closes Chrome first, so the sign-ins are saved
 _holding: ContextVar[bool] = ContextVar("channel_browser_held", default=False)        # this thread already has it
 
 
@@ -46,6 +49,37 @@ def still_mine() -> bool:
     """Has no other channel used the browser since this one did?"""
     o = last_owner()
     return o == registry.current()["id"] if o else not registry.multi()
+
+
+# ---- the container: on only while there is work -------------------------------------------------------------------------
+def _docker(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=120)
+
+
+def start_if_stopped(wait_s: float = 180, settle_s: float = 15) -> bool:
+    """Start the browser container when it is stopped. True = this call started it, so the caller stops it afterwards.
+    A container that is already running (the owner may be using it) or can't be asked about is left alone."""
+    try:
+        r = _docker("inspect", "-f", "{{.State.Running}}", CONTAINER)
+        if r.returncode or r.stdout.strip() != "false" or _docker("start", CONTAINER).returncode:
+            return False
+        end = time.time() + wait_s
+        while time.time() < end:                              # ready = network up and Chrome running
+            if (not _docker("exec", CONTAINER, "getent", "hosts", "www.youtube.com").returncode
+                    and not _docker("exec", CONTAINER, "pgrep", "-f", "^/opt/google/chrome/chrome").returncode):
+                time.sleep(settle_s)
+                break
+            time.sleep(5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
+def stop_container() -> None:
+    try:
+        subprocess.run([CLEAN_STOP], capture_output=True, timeout=180)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 # ---- who holds a shared lock right now, for the dashboard --------------------------------------------------------------
@@ -102,8 +136,12 @@ def hold(wait_s: float = WAIT_S, poll_s: float = 5):
             jobprog.step("wait", "Wait for the browser", "done", "")
         note_holder("browser")
         tok = _holding.set(True)
+        started = False
         try:
+            started = start_if_stopped()
             yield
         finally:
+            if started:
+                stop_container()
             _holding.reset(tok)
             fcntl.flock(fh, fcntl.LOCK_UN)

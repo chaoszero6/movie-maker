@@ -531,6 +531,8 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
     (a profile with vision) check every finished film from its frames (`channel/review.py`, result in the queue entry's
     `review.json`, shown in Films): a serious fault, or no answer, leaves it on hold. Films added by hand are not checked;
     `CHANNEL_DATA=… python -m channel review-film <entry>` checks one (it does not change the hold).
+  - **Browser container**: a job that needs it (`browser.hold()`, post_evening.sh, pin_backfill.sh) starts `claude-desktop` when it is
+    stopped and stops it again (Chrome closed first) when the work is over. One that was already running is left running.
   - Channel addresses are `#/channel/<id>/<tab>`, hahakidstamil included. `GET /api/channels/busy` says which channel holds the posting browser
     and the film maker; Run now / Retry now wait behind another channel and refuse only for a job of the same channel.
   - **One job at a time across channels**: every film job (run_daily.sh too) holds `data/channels/film.lock`; a second one waits. Posts queue on
