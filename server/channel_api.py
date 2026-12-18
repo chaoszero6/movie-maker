@@ -21,7 +21,7 @@ from pathlib import Path
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 
-from channel import analytics, browser, cleanup, engines, films, ha, heal, jobprog, llm, making, paths, poster, preflight, progress, registry, schedule, screen, settings, status, timers, writer
+from channel import analytics, browser, cleanup, engines, films, ha, heal, jobprog, llm, making, paths, poster, preflight, progress, registry, schedule, screen, settings, signin, status, timers, writer
 
 
 async def _pick_channel(request: Request) -> None:
@@ -223,6 +223,11 @@ def _bad(e: Exception, code: int = 400):
 
 
 # ---------------------------------------------------------------------------------------------- overview, settings
+@router.get("/signins")
+def signins():
+    return signin.status()
+
+
 @router.get("/overview")
 def overview():
     o = status.overview()

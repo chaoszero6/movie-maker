@@ -466,3 +466,15 @@ def test_a_browser_started_for_a_task_is_stopped_after_it(chan, monkeypatch):
         with browser.hold():
             assert calls == ([] if started else ["stop"])
     assert calls == ["stop"]
+
+
+def test_sign_in_dates_warn_before_they_end(chan, monkeypatch):
+    from channel import signin
+    now = signin.datetime.fromisoformat("2026-12-18T00:00:00+00:00").timestamp()
+    assert signin.level(True, "2027-01-14T00:00:00.000Z", now)[0] == "ok"
+    assert signin.level(True, "2026-12-22T00:00:00.000Z", now)[0] == "soon"
+    assert signin.level(True, "2026-12-17T00:00:00.000Z", now)[0] == "expired" and signin.level(False, "", now)[0] == "expired"
+    monkeypatch.setattr(signin, "_ask", lambda cmd: {"logged_in": True, "expires": "2027-01-14T00:00:00Z"})
+    assert [r["level"] for r in signin.status(now)] == ["ok", "ok"]
+    monkeypatch.setattr(signin, "_ask", lambda cmd: None)                       # container stopped: the last answer stays
+    assert [r["key"] for r in signin.status(now + 3600)] == ["host", "browser"]

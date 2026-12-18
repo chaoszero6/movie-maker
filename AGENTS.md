@@ -533,6 +533,8 @@ Source of the hahakidstamil pipeline (04:00 film, 12:35 weekend and 19:30 posts,
     `CHANNEL_DATA=… python -m channel review-film <entry>` checks one (it does not change the hold).
   - **Browser container**: a job that needs it (`browser.hold()`, post_evening.sh, pin_backfill.sh) starts `claude-desktop` when it is
     stopped and stops it again (Chrome closed first) when the work is over. One that was already running is left running.
+  - **Claude sign-ins** (`channel/signin.py`, `GET /api/channel/signins`): every Channel tab shows when the PC's and the browser
+    container's sign-ins end (warns 5 days before). Only the user can sign in again; every browser post needs the container's.
   - Channel addresses are `#/channel/<id>/<tab>`, hahakidstamil included. `GET /api/channels/busy` says which channel holds the posting browser
     and the film maker; Run now / Retry now wait behind another channel and refuse only for a job of the same channel.
   - **One job at a time across channels**: every film job (run_daily.sh too) holds `data/channels/film.lock`; a second one waits. Posts queue on

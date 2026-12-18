@@ -111,9 +111,23 @@ async function channelPage(main, a, b) {
     h("div", { class: "tabs ch-tabs" }, tabs.map(([k, l]) => h("a", { href: chTab(k), class: k === tab ? "on" : "" }, l))), body);
   if (me.archived) body.append(h("div", { class: "notice warn" }, "This channel is archived. Bring it back in Settings."));
   chLiveChip(main.querySelector(".page-head"));
+  chSignins(body);
   chBusy(body);
   CAPI.get("/api/channel/jobs").then((js) => js.filter((j) => j.state === "running" && j.kind !== "cleanup-delete" && !j.kind.startsWith("llm-test")).forEach((j) => chWatch(j, CH_JOB_LABEL[j.kind] || j.kind))).catch(() => {});
   await ({ overview: chOverview, stories: chStories, films: chFilms, schedule: chIsMain() ? chSchedule : chOtherSchedule, posting: chPosting, analytics: chAnalytics, cleanup: chCleanup, settings: chIsMain() ? chSettings : chOtherSettings }[tab])(body);
+}
+
+// The Claude sign-ins end on a fixed date; posting stops when the container's has ended. Shown on every Channel tab.
+function chSignins(body) {
+  const box = h("div", {});
+  body.prepend(box);
+  CAPI.get("/api/channel/signins").then((rows) => box.replaceChildren(...rows.map((r) => {
+    const day = r.expires ? new Date(r.expires).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+    const left = r.days === null ? "" : ` (${r.days} day${r.days === 1 ? "" : "s"} left)`;
+    const text = r.level === "expired" ? `Claude sign-in has ended${day ? ` (${day})` : ""}` : `Claude sign-in ends ${day || "at an unknown date"}${left}`;
+    return h("div", { class: r.level === "ok" ? "small muted" : `notice ${r.level === "expired" ? "err" : "warn"}` }, h("b", {}, `${r.label}: `), text,
+      r.level === "ok" ? null : h("div", { class: "small" }, "Sign in again with ", h("code", { class: "mono" }, r.fix)));
+  }))).catch(() => {});
 }
 
 // The posting browser and the film maker are shared: say which channel has them, so a waiting job is no surprise.
