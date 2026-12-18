@@ -155,8 +155,8 @@ def test_put_bible_checks(env):
     assert c.put(f"/api/projects/{sp.id}/bible", json={"bible": noage}).status_code == 400
     kid = json.loads(json.dumps(BIBLE))
     kid["characters"].append({"id": "anu", "name": "Anu", "age": 12, "description": "nude"})
-    assert c.put(f"/api/projects/{sp.id}/bible", json={"bible": kid}).status_code == 200   # never refused: adult
-    assert not sp.load()["refused"]              # …and the bible is saved with the child in it
+    assert c.put(f"/api/projects/{sp.id}/bible", json={"bible": kid}).status_code == 403
+    assert sp.load()["refused"]
     good = json.loads(json.dumps(BIBLE))
     good["style"] = "watercolour"
     assert c.put(f"/api/projects/{sp.id}/bible", json={"bible": good}).json()["bible"]["style"] == "watercolour"

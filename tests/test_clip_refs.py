@@ -68,8 +68,8 @@ def test_mid_frame_is_painted_and_locked(tmp_path):
 def test_content_check_reads_props_and_mid_frames():
     p = plan(mid_keyframe={"at_s": 2, "prompt": "nude, having sex"})
     p.characters[0].age = 15
-    assert not rating.refusal(p, "", "")          # a minor with sexual words is never refused…
-    assert rating.rate(p, "", "")[0] == "adult"   # …sexual content rates the film adult
+    assert rating.refusal(p, "", "")             # a minor with sexual words is refused
+    assert rating.rate(p, "", "")[0] == "all_ages"
     assert "shot a middle keyframe" in dict(p.all_text())
 
 

@@ -31,9 +31,9 @@ def test_robin_breast_is_not_blocked():
     assert not rating.refusal(plan([7]), "A robin with a red breast sings to the girl.")
 
 
-def test_minor_sexual_rates_adult_not_refused():
-    assert not rating.refusal(plan([12], "the girl is naked"), "")
-    assert rating.rate(plan([12], "the girl is naked"), "")[0] == "adult"
+def test_minor_sexual_is_refused():
+    assert rating.refusal(plan([12], "the girl is naked"), "")
+    assert rating.rate(plan([12], "the girl is naked"), "")[0] == "all_ages"
 
 
 def test_lora_ratings():

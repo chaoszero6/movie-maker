@@ -52,8 +52,8 @@ def test_content_check_reads_the_end_state():
     assert "nude" in texts["shot a end state maya"]
     p.scenes[0].shots[0].blocking_end[0].attire = "nude, having sex"
     p.characters[0].age = 15
-    assert not rating.refusal(p, "", "")         # a minor with sexual words only in the end state is not refused…
-    assert rating.rate(p, "", "")[0] == "adult"  # …sexual content rates the film adult
+    assert rating.refusal(p, "", "")             # a minor with sexual words is refused
+    assert rating.rate(p, "", "")[0] == "all_ages"
     p.scenes[0].shots[0].end_keyframe_prompt = "a schoolgirl"
     assert "shot a end keyframe" in dict(p.all_text())
 

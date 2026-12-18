@@ -7,11 +7,9 @@ Input: a story or a hint. Output: `projects/<id>/<Film Title>.mp4`.
 
 1. **Nobody under 18 in sexual or nude content, ever.** This covers the story, the notes, the plan, a series bible,
    prompts, images, guides and LoRA choices. It includes characters who are *described* or *drawn* as minors, whatever age is
-   written down. The code checks for it (`moviemaker/rating.py`): a minor together with sexual content is never
-   refused — it rates the film `adult`, which unlocks adult poses, adult guides and mature LoRAs, and the reasons
-   say why the child is there. A minor with no sexual content stays `all_ages`: content check on every prompt,
-   all-ages LoRAs only. The `refused` status remains for an adult guide on a film that is not all adults; it sticks
-   until the material changes. Tell the user why a film was refused.
+   written down. The code checks for it (`moviemaker/rating.py`): a minor together with sexual content is
+   refused outright, and the refusal sticks until the material changes. A minor with no sexual content stays `all_ages`:
+   content check on every prompt, all-ages LoRAs only. Tell the user why a film was refused.
 2. **Never delete without asking.** (`POST /api/projects/<id>/delete {"confirm": "<id>"}` removes a whole project
    folder for good; call it only when the user asks you to delete that project.) Ask the user first before any `rm`, removed upload or overwritten file. A project
    folder holds every clip and film. Nothing in it can be recovered.
@@ -200,7 +198,7 @@ project (`<series id>-e01`, `-e02`, …) with `"series": {"id", "number"}`.
 | `idle` | stopped at an `until` point | resume when ready |
 | `paused` | low disk or RAM, or paused by hand | fix the cause in `message`, then `POST .../resume` |
 | `error` | a step failed | read `error` and `GET .../events?limit=50`, fix the cause, then `POST .../resume` |
-| `refused` | an adult guide on a film that is not all adults | fix the guides or the cast, then `POST .../resume`. |
+| `refused` | a minor with sexual content, or an adult guide on a film that is not all adults | fix the guides or the cast, then `POST .../resume`. |
 | `cancelled` | cancelled by hand, or its LLM request was aborted on the llm-manager page (`message` gives the reason) | `POST .../resume` if wanted |
 | `done` | the film is ready | `film.file` is the mp4, relative to `projects/<id>/` |
 
@@ -232,8 +230,8 @@ Files: `GET /api/projects/<id>/file?path=keyframes/...`, or read `projects/<id>/
     dialogue enough time to be spoken.
   - `continuous_with_next` is used sparingly, and never on the last shot of a scene.
   - Check `rating` and `rating_reasons`. A film is `adult` when every character is 18 or over with a stated age and
-    no text mentions a child — or when the material contains sexual content, a minor in it or not
-    (`rating_reasons` then says so). Anything else is `all_ages`: a content check on every prompt, and LoRAs rated
+    no text mentions a child
+    Anything else is `all_ages`: a content check on every prompt, and LoRAs rated
     all-ages only.
 - **Continuity**: `GET /api/projects/<id>` returns `continuity_warnings` (a held thing that vanishes, people who swap
   sides). Fix them in the plan (`blocking`, `video_prompt`) before approving. In `keyframe_mode: scene` check each

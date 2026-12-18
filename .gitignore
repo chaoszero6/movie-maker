@@ -17,3 +17,7 @@ __pycache__/
 .pytest_cache/
 .playwright-mcp/
 .render-batch.lock
+
+# rendered videos never go into the repository
+/yt/
+/*.mp4
