@@ -33,7 +33,9 @@ def _hhmm_add(t: str, minutes: int) -> str:
 def window(job: str) -> dict:
     t = settings.get(f"schedule.{TIME_KEY[job]}")
     rf, ru, bf, bt = OFFSETS[job]
-    return {"time": t, "run_from": "00:00" if rf is None else _hhmm_add(t, rf), "run_until": _hhmm_add(t, ru),
+    # Another channel has one audience-neutral post a day: with the PC switched on late it still goes out that day.
+    late = not paths.is_main() and job in ("evening", "noon")
+    return {"time": t, "run_from": "00:00" if rf is None else _hhmm_add(t, rf), "run_until": "23:30" if late else _hhmm_add(t, ru),
             "boot_from": _hhmm_add(t, bf), "boot_to": _hhmm_add(t, bt)}
 
 

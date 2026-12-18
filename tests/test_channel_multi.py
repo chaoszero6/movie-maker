@@ -422,3 +422,13 @@ def test_cleanup_of_another_channel_needs_the_post_and_the_project_copy(tmp_path
         (tmp_path / "projects" / "p1").mkdir(parents=True)
         (tmp_path / "projects" / "p1" / "F.mp4").write_bytes(b"x")
         assert mod["project_copy"]("film-a").name == "F.mp4"
+
+
+def test_waiting_films_are_listed_and_a_late_boot_still_posts(chan, pen):
+    project(paths.REPO, "a")
+    with paths.use(pen):
+        slug = films.add("a", {**KIT, "title": "Cookie Tin"})["slug"]
+        row = next(r for r in status.overview()["stories"] if r["slug"] == slug)
+        assert row["status"] == "waiting" and row["date"]
+        assert timers.window("evening")["run_until"] == "23:30"
+    assert timers.window("evening")["run_until"] == "20:30"

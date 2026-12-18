@@ -209,6 +209,20 @@ def stories(n: int = 30) -> list[dict]:
     return rows[:n]
 
 
+def unposted(skip: set[str]) -> list[dict]:
+    """Another channel's films that no day has been given yet. Its days only record the films handed to a post, so without
+    these the Overview's film list would miss every film that is made and still waiting."""
+    rows = []
+    for e in queue():
+        if e["state"] not in ("waiting", "held") or e["slug"] in skip or not e["film"]:
+            continue
+        ready = _lines(paths.QUEUE / e["entry"] / "ready", 1)
+        info = film_info(e["slug"])
+        info.update(listen="", review="")
+        rows.append({"date": ready[0][:10] if ready else "", "slot": "", "status": e["state"], "detail": "", **info, "posted": {}})
+    return rows
+
+
 # ------------------------------------------------------------------------------------------------ processes, timers, tails
 def _channel_of(pid: str) -> str:
     """The data folder a running job was started for (units of other channels set CHANNEL_DATA)."""
@@ -281,6 +295,9 @@ def overview() -> dict:
     q = queue()
     waiting = [e for e in q if e["state"] == "waiting"]
     today = time.strftime("%Y-%m-%d")
+    films = stories(30)
+    if not paths.is_main():
+        films = sorted(unposted({r["slug"] for r in films}) + films, key=lambda r: r["date"], reverse=True)
     return {"now": time.strftime("%Y-%m-%d %H:%M:%S"), "today": today, "queue_left": len(waiting), "queue": q,
             "warn_below": settings.get("stories.min_queue_warn", 4), "days": days(14), "timers": timers(), "running": running(own=True),
-            "disk": disk(), "paused": settings.get("paused", {}), "stories": stories(30)}
+            "disk": disk(), "paused": settings.get("paused", {}), "stories": films}
