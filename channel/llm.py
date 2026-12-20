@@ -53,6 +53,22 @@ def role_cfg(role: str) -> dict:
     return cfg
 
 
+def offline_now() -> bool:
+    from . import offline
+    return offline.active()
+
+
+def cfg_for(role: str, images: list[str] | None = None) -> dict:
+    """The role's backend as it applies now. Offline (channel/offline.py) every role is answered by the local llm-manager:
+    its text model, or its vision model when the request has pictures. The role's effort is kept."""
+    from . import offline           # late import: offline imports settings only, but keeps llm light for the scripts
+    cfg = role_cfg(role)
+    if not offline.active():
+        return cfg
+    key = "vision_model" if images else "model"
+    return {"backend": "llm-manager", "model": str(settings.get(f"offline.{key}", "") or ""), "effort": cfg.get("effort", "low")}
+
+
 def extract_json(text: str) -> Any:
     text = text.strip()
     fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
@@ -169,7 +185,7 @@ def _text(cfg: dict, system: str, user: str, images: list[str] | None, timeout: 
 
 def ask(role: str, system: str, user: str, images: list[str] | None = None, timeout: int = 900, web: bool = False) -> Any:
     """`web`: the claude backend may search the web (other backends answer from what they know)."""
-    cfg = role_cfg(role)
+    cfg = cfg_for(role, images)
     text = _text(cfg, system, user, images, timeout, web)
     try:
         return extract_json(text)
@@ -185,7 +201,7 @@ def ask(role: str, system: str, user: str, images: list[str] | None = None, time
 def agent(role: str, prompt_file: str, cwd: str, out: str, wait_usage_limit_h: float = 6) -> int:
     """Run the prompt as an agent with tools (like run_daily.sh claude_run). A usage limit waits 15 min and retries."""
     cfg = role_cfg(role)
-    if cfg["backend"] != "claude":
+    if cfg["backend"] != "claude" or offline_now():
         raise NeedsJsonPath(f"role {role!r} uses {cfg['backend']}, which cannot run an agent with tools")
     waited, other = 0.0, 0
     while True:

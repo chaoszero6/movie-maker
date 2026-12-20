@@ -905,6 +905,17 @@ async function chSettings(body) {
           sec["llm_key:llm-manager"] ? chBtn("Clear key", async () => { if (await confirmBox("Clear the key?", "The local llm-manager is called without a key again.", "Clear")) { await act(() => CAPI.put("/api/channel/secrets", { "llm_key:llm-manager": "" }), "Key cleared"); key.placeholder = "leave empty if the server needs no key"; sec["llm_key:llm-manager"] = ""; } }, "sm danger") : null); })(),
         "Sent as “Authorization: Bearer …”. If a test says the server wants a key, put it here.")), () => ({ llm_manager: v.llm_manager })));
 
+  // ---- offline: the 04:00 job and the other channels' films without the internet (channel/offline.py)
+  const offStatus = h("span", { class: "small muted" });
+  const offBox = h("div", { class: "ch-form" },
+    h("div", { class: "ch-wide" }, field("When to work offline", segmented([["auto", "Auto: use the internet when there is one"], ["on", "Always local: no AI in the cloud"], ["off", "Off: the internet is required (as before)"]], v.offline.mode, (x) => (v.offline.mode = x)),
+      "Auto checks the internet when a job starts. Offline, every AI step uses the local llm-manager below, and the Claude-only steps of the 04:00 job are skipped or run locally. Posting still needs the internet.")),
+    field("Text model (llm-manager id)", txt(v.offline.model, (x) => (v.offline.model = x)), "Writing, titles, the Tamil check (through dsh) and the analyst, offline"),
+    field("Picture model (llm-manager id)", txt(v.offline.vision_model, (x) => (v.offline.vision_model = x)), "Frame review, offline; must be a vision model"),
+    h("div", { class: "row" }, chBtn("Check the network now", async () => { const j = await CAPI.get("/api/channel/offline-status"); offStatus.textContent = `internet ${j.internet ? "up" : "DOWN"} · LAN ${j.lan ? "up" : "DOWN"} · a job now would run ${j.active_now ? "OFFLINE" : "online"}`; }, "sm"), offStatus),
+    h("p", { class: "muted small" }, "Offline is only offline if llm-manager itself stays local: turn its Cloud fallback off on its monitor page (port 8600), or its requests will leave the machine."));
+  body.append(section("Offline", "run the film jobs with no internet, on the local models", () => offBox, () => ({ offline: v.offline })));
+
   // ---- the browser poster: Claude (extension) or dsh (local model)
   const pbox = h("div", { class: "col" });
   function drawPoster() {

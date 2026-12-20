@@ -234,7 +234,7 @@ def _mm_entry(rid: str, req: dict, nn: str) -> Path | None:
 def make_one(rid: str, req: dict) -> dict:
     nn = next_nn()
     engine = req["engine"]
-    backend = settings.get("llm.writer.backend")
+    backend = llm.cfg_for("writer")["backend"]          # llm-manager while offline (channel/offline.py): the JSON path, not the Claude agent
     _status(rid, message=f"writing entry {nn} ({engine}, {backend})")
     if engine == "moviemaker":
         entry = _mm_entry(rid, req, nn)

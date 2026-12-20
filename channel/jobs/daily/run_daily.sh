@@ -270,12 +270,15 @@ if [ -z "$FILM2" ]; then
     ch hold-note film 2>/dev/null || true
 fi
 
-# Network (the PC has just booted)
-for i in $(seq 1 20); do
-    ping -c1 -W2 192.168.0.245 >/dev/null 2>&1 && curl -s -m 10 -o /dev/null https://api.anthropic.com && break
-    [ "$i" = 20 ] && finish failed "network not ready"
-    sleep 30
-done
+# Network (the PC has just booted). The LAN (245) is always needed; the internet only when offline.mode says so
+# (channel/offline.py). The answer is exported, so every later `ch` call in this run agrees with it.
+GATE=$(ch network-gate 20 30 2>> "$JOB/run.log") || finish failed "network not ready"
+if [ "$GATE" = offline ]; then
+    OFFLINE=1; log "offline: no internet; the local models (llm-manager) write, check and review this film"
+else
+    OFFLINE=0
+fi
+export CHANNEL_OFFLINE=$OFFLINE
 
 for p in plan tamil hookfix review; do
     sed -e "s#{{JOB}}#${JOB#"$ROOT"/}#g" -e "s#{{DAILY}}#${DAILY#"$ROOT"/}#g" "$CODED/prompt_$p.md" > "$JOB/prompt_$p.md"
@@ -332,6 +335,7 @@ else
     grep -q '^\[ok\]' "$JOB/hook_check.txt" && log "hook check: $(grep -m1 '^\[ok\]' "$JOB/hook_check.txt" | cut -c6-)"
 fi
 else
+[ "$OFFLINE" = 1 ] && finish failed "offline: the planning step needs Claude; the film must come from the story queue"
 # 1. Plan
 log "planning: Claude is choosing a fantasy + moral + fun idea and writing the story, plan and kit"
 claude_run claude-opus-5-5 "$JOB/prompt_plan.md" "$JOB/claude_plan" || finish failed "planning did not complete"
@@ -344,8 +348,13 @@ secs=$(plan_secs "$SLUG")
 log "plan validated: $STORY ($secs s)"
 
 # 1b. Tamil check
-log "tamil check: Claude is proofreading every Tamil line"
-claude_run claude-opus-5-5 "$JOB/prompt_tamil.md" "$JOB/claude_tamil" || log "tamil check failed; continuing with the plan as written"
+if [ "$OFFLINE" = 1 ]; then
+    log "tamil check: offline, the local model (dsh) proofreads every Tamil line"
+    progress_watch "dsh tamil" 0 ch agent-run reviewer "$JOB/prompt_tamil.md" "$JOB/dsh_tamil" 3000 || log "tamil check failed (offline); continuing with the plan as written"
+else
+    log "tamil check: Claude is proofreading every Tamil line"
+    claude_run claude-opus-5-5 "$JOB/prompt_tamil.md" "$JOB/claude_tamil" || log "tamil check failed; continuing with the plan as written"
+fi
 python3 "$CODE/legacy/check_plan.py" "$STORY" >> "$JOB/run.log" 2>&1 || finish failed "plan does not validate after the tamil check"
 secs=$(plan_secs "$SLUG")
 { [ "$secs" -ge 40 ] && [ "$secs" -le 75 ]; } || finish failed "plan is $secs s after the tamil check"
@@ -398,7 +407,7 @@ LISTEN=$(timeout 1200 python3 "$CODED/listen_check.py" "$STORY" 2>> "$JOB/run.lo
 if [ -n "$LISTEN" ]; then log "listening check: $LISTEN"; else log "listening check did not run (see run.log); the film itself is fine"; fi
 
 # 3. Review (not fatal)
-if [ "$(chget llm.reviewer.backend claude)" = dsh ]; then
+if [ "$OFFLINE" = 1 ] || [ "$(chget llm.reviewer.backend claude)" = dsh ]; then
     log "reviewing: dsh (local model) is checking the frames"
     progress_watch "dsh review" 0 ch agent-run reviewer "$JOB/prompt_review.md" "$JOB/dsh_review" 3000 || log "review step failed; the film itself is fine"
 else

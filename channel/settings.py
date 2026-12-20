@@ -54,6 +54,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "branding": {"logo": True, "logo_pos": "top-right", "logo_scale": 0.15, "logo_opacity": 0.85, "logo_from_s": 2.6,
                  "title": "kit", "title_secs": 2.6, "title_size": 1.0, "title_pos": "top"},
+    "offline": {"mode": "auto", "model": "qwen4-ou-basalt-500k", "vision_model": "lfm3-vl-q8_0"},   # see channel/offline.py
     "llm": {
         "writer": {"backend": "claude", "model": "claude-opus-5-5", "effort": "high"},
         "healer": {"backend": "claude", "model": "claude-sonnet-5-5", "effort": "medium"},
@@ -114,7 +115,7 @@ NEUTRAL: dict[str, Any] = {
     "posting": {"name": "", "made_for_kids": False, "language": "English", "seo": False, "ig_tags": [], "ig_share_line": "", "yt_lines": ""},
     "about": {"film": "a short film", "channel": "a short-film channel", "text": ""},
 }
-SHARED = ("llm", "llm_endpoints", "llm_manager")             # whole sections a channel takes from the main channel until it saves its own
+SHARED = ("llm", "llm_endpoints", "llm_manager", "offline")             # whole sections a channel takes from the main channel until it saves its own
 
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -239,6 +240,12 @@ def validate(s: dict) -> list[str]:
             bad.append(f"llm.{role}: pick a cloud endpoint (Settings → Cloud endpoints)")
         if role in CLAUDE_ONLY and r.get("backend") != "claude":
             bad.append(f"llm.{role} must be claude ({CLAUDE_ONLY[role]})")
+    o = s.get("offline", {})
+    if o.get("mode") not in ("auto", "on", "off"):
+        bad.append("offline.mode must be auto, on or off")
+    for k in ("model", "vision_model"):
+        if not re.match(r"^[A-Za-z0-9_.:-]{1,80}$", str(o.get(k, ""))):
+            bad.append(f"offline.{k} must be a simple llm-manager model id")
     if s["engine"]["default"] not in ("legacy", "moviemaker"):
         bad.append("engine.default must be legacy or moviemaker")
     if s["branding"]["title"] not in ("kit", "llm", "off"):

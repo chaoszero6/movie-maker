@@ -1,6 +1,8 @@
 """python -m channel <command>   (run from the repo root, or with PYTHONPATH=<repo root>)
 
   get <dotted.key> [default]      print one setting (the default when anything fails: a broken file never stops a job)
+  network-gate [tries] [wait_s]   wait for the network the job needs; prints online | offline (channel/offline.py)
+  offline-status                  the offline settings and the network state, as JSON
   llm-test <role>                 one tiny JSON round trip through the role's backend
   overview                        the dashboard's overview as JSON
   write [--auto] [--engine E] [--hint T]   write one ready queue film now (prints its entry)
@@ -24,6 +26,20 @@ def main(argv: list[str]) -> int:
         except Exception:                                   # noqa: BLE001  never break a job over settings
             v = args[1] if len(args) > 1 else ""
         print(v if isinstance(v, str) else json.dumps(v) if isinstance(v, (dict, list)) else ("true" if v is True else "false" if v is False else v))
+        return 0
+    if cmd == "network-gate":                               # network-gate [tries] [wait_s]: waits for the network the job needs; prints online|offline (channel/offline.py)
+        from . import offline
+        tries = int(args[0]) if args else 20
+        wait_s = float(args[1]) if len(args) > 1 else 30
+        try:
+            print(offline.gate(tries, wait_s))
+            return 0
+        except offline.NetworkDown as e:
+            print(f"network not ready: {e}", file=sys.stderr)
+            return 1
+    if cmd == "offline-status":                             # offline-status: the offline settings and what the network is now (JSON)
+        from . import offline
+        print(json.dumps(offline.status()))
         return 0
     if cmd == "platform" and args:                          # platform <name>: on | off | unset (no account link)
         print(settings.platform_state(args[0]))

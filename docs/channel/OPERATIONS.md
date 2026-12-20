@@ -139,3 +139,16 @@ or `dsh` (the DeepSeek harness, reads this file and docs/channel/RULES.md). Keep
   message says so: the owner signs in once at http://192.168.0.207:6080, next to the other accounts.
 - Only one channel uses the browser at a time (`data/channels/browser-account.lock`). A second run waits up to 3 hours, then ends as failed.
 - The power-off after a hahakidstamil run waits for a running `mmchan-*` job.
+
+## Offline (2026-12-20)
+
+Settings → Offline (`offline` in `data/channel/settings.json`; the other channels inherit it until they save their own):
+- `mode` `auto` (default): the film jobs check the internet when they start. No internet: the run is offline.
+  `on`: always offline. `off`: the old rule (the 04:00 job waits for the internet and fails without it).
+- `model` / `vision_model`: llm-manager ids used for every AI step while offline (text and pictures).
+
+Offline, the 04:00 job still needs the LAN (192.168.0.245) to keep the film. It skips the Claude-only steps: the Tamil check and the
+frame review run with the local model through dsh (`ch agent-run`), and an opus-planned film cannot run (queue films only). Other
+channels' films use the local llm-manager for writing and titles, with no web search. Posting still needs the internet.
+Check it: `python -m channel offline-status` (JSON) or the **Check the network now** button in Settings → Offline.
+Before relying on it, turn llm-manager's Cloud fallback off (its monitor page, port 8600), or its requests leave the machine.

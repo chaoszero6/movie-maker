@@ -248,6 +248,12 @@ def get_settings():
             "roles": list(settings.ROLES), "claude_only": settings.CLAUDE_ONLY, "poster_backends": list(settings.POSTER_BACKENDS), "novnc": preflight.NOVNC, "ha_guide": _read(paths.REPO / "docs" / "channel" / "runbook" / "home-assistant.md")}
 
 
+@router.get("/offline-status")
+def offline_status():
+    from channel import offline
+    return offline.status()
+
+
 @router.put("/settings")
 def put_settings(body: dict = Body(...)):
     try:
